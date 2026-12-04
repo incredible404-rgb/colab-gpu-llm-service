@@ -1,9 +1,9 @@
-"""Colab G4 kernel & notebook generator for Qwen3.8-Flash-Next (Huihui v2), Gemma-4-31B ARA Heretic, Qwen3.8-27B RVN BF16 & GLM-5.3-Flash GSQ-RCO-Q4.
+"""Colab G4 kernel & notebook generator for Qwen3.8-Flash-Next (Huihui v2), Gemma-4-31B ARA Heretic, Qwen3.8-27B RVN BF16, GLM-5.3-Flash GSQ-RCO-Q4 & Qwen4-35B-A3B.
 
-Single source of truth for the active llama.cpp G4 notebooks (`qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`).
+Single source of truth for the active llama.cpp G4 notebooks (`qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`).
 Retired models (qwen38-fn, 122B, Nemotron, Ortenzya) are declared in archived_models.py and build on this same
 kernel; their last generated notebooks stay in notebooks/.
-- Runtime kernel: llama.cpp b12032, Tailscale svc:qwen + SOCKS5 bridge to the local
+- Runtime kernel: llama.cpp b12973, Tailscale svc:qwen + SOCKS5 bridge to the local
   local_mcp.py tools bridge (local_tailscale_ip:3426), persistent --ui-config-file + --ui-mcp-proxy, /dev/shm tmpfs
   allocator, 32-stream zero-GIL downloader, millisecond size check (no startup SHA-256),
   16 MiB GGUF template patcher, production path DEBUG_VERIFY=False (banner right after /health;
@@ -334,6 +334,63 @@ MODELS: dict[str, dict] = {
             },
         ],
     },
+    'qwen4-35b-a3b': {
+        'slug': 'qwen4-35b-a3b',
+        'display': {'name': 'Qwen4-35B-A3B (UD-Q8_K_XL)', 'tags': ['35B-A3B MoE', 'UD-Q8_K_XL', '视觉', '内置 MTP'], 'note': '原生 1M 上下文 · 8-bit 满血'},
+        'notebook': 'qwen4-35b-a3b-g4-colab.ipynb',
+        'drive_key': 'qwen4_35b_drive_id',
+        'env_key': 'QWEN4_35B_DRIVE_ID',
+        'placeholder': '<YOUR_QWEN4_35B_NOTEBOOK_DRIVE_ID>',
+        'alias': 'Qwen4-35B-A3B-UD-Q8_K_XL',
+        'title': 'Qwen4-35B-A3B-UD-Q8_K_XL · Colab G4 混合稀疏长文与视觉服务（Unsloth Dynamic 3.1 8-bit + 内置 BF16 MTP）',
+        'banner': '⚡ Qwen4-35B-A3B UD-Q8_K_XL（内置 BF16 MTP），满速运行',
+        'root_dir': '/content/qwen4-35b-a3b',
+        'ts_hostname': 'qwen4-35b-colab',
+        'min_vram_mib': 45000,
+        'ram_reserve_gib': 45,
+        'ple_shard_name': 'Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf',
+        'template_family': 'qwen4',
+        'temp': '1.0',
+        'top_p': '0.95',
+        'top_k': '20',
+        'min_p': '0.0',
+        'reasoning_effort_default': 'high',
+        'effort_prompts': {'xhigh': '用中文思考，尽量深入。', 'high': '用中文思考。', 'medium': '用中文思考，简短些。', 'low': '用中文思考，越短越好。'},
+        'mtp_builtin': True,
+        'mtp_n_max': 2,
+        'mtp_p_min': '0.50',
+        'files': [
+            {
+                'role': 'model',
+                'repo': 'unsloth/Qwen4-35B-A3B-GGUF',
+                'rev': 'baa46a43ed24a6d0a8f058087cab2cae7f4e84cd',
+                'path': 'UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf',
+                'local_subdir': 'UD-Q8_K_XL',
+                'size': 40_530_169_952,
+                'sha256': 'fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7',
+                'priority': 2,
+            },
+            {
+                'role': 'shard',
+                'repo': 'unsloth/Qwen4-35B-A3B-GGUF',
+                'rev': 'baa46a43ed24a6d0a8f058087cab2cae7f4e84cd',
+                'path': 'UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf',
+                'local_subdir': 'UD-Q8_K_XL',
+                'size': 21_760_487_616,
+                'sha256': '537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e',
+                'priority': 1,
+            },
+            {
+                'role': 'mmproj',
+                'repo': 'unsloth/Qwen4-35B-A3B-GGUF',
+                'rev': 'baa46a43ed24a6d0a8f058087cab2cae7f4e84cd',
+                'path': 'mmproj-BF16.gguf',
+                'size': 902_822_144,
+                'sha256': 'db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e',
+                'priority': 2,
+            },
+        ],
+    },
 }
 
 ALL_MODELS: dict[str, dict] = {**ARCHIVED_MODELS, **MODELS}
@@ -610,7 +667,7 @@ def build_notebook_dict(spec: dict, config: dict, with_switch: bool = True) -> d
   - 运行时目录：`{root_dir}`
 """
 
-    # b12032 WebUI（tools/ui）采样键是顶层蛇形，不是嵌套的 samplers 对象：
+    # b12973 WebUI（tools/ui）采样键是顶层蛇形，不是嵌套的 samplers 对象：
     # repeat_penalty / repeat_last_n / presence_penalty / frequency_penalty /
     # dry_multiplier / dry_base / dry_allowed_length / dry_penalty_last_n，另加采样链顺序键 samplers。
     # --ui-config-file 只在浏览器第一次访问（localStorage 还没有配置）时写入；
@@ -670,7 +727,7 @@ PORT = 8081
 KEY = {json.dumps(api_key)}
 LOCAL_MCP_IP = {json.dumps(mcp_ip)}  # Tailscale IP of the PC running local_mcp; '' = no bridge
 FILES = SPEC['files']
-CPP_TAG = 'b12032'
+CPP_TAG = 'b12973'
 CPP_URL = 'https://github.com/ggml-org/llama.cpp/releases/download/' + CPP_TAG
 
 def _local_path(f):
@@ -803,8 +860,12 @@ KEY_FILE.chmod(0o600)
 AUTH = {{'Authorization': 'Bearer ' + KEY}}
 
 def prepare_llama_cpp():
-    if next(DIST.rglob('llama-server'), None) is not None:
+    tag_stamp = DIST / '.cpp-tag'
+    if (next(DIST.rglob('llama-server'), None) is not None
+            and tag_stamp.exists() and tag_stamp.read_text(encoding='utf-8').strip() == CPP_TAG):
         return
+    shutil.rmtree(DIST, ignore_errors=True)
+    DIST.mkdir(parents=True, exist_ok=True)
     print(f'[并行任务] 下载并解压 llama.cpp {{CPP_TAG}} (CUDA 12.8) ...', flush=True)
     sh(f'cd {{DIST}} && '
        f'curl -fsSL -O {{CPP_URL}}/llama-{{CPP_TAG}}-bin-ubuntu-cuda-12.8-x64.tar.gz && '
@@ -812,6 +873,7 @@ def prepare_llama_cpp():
        f'tar -xzf llama-{{CPP_TAG}}-bin-ubuntu-cuda-12.8-x64.tar.gz && '
        f'tar -xzf cudart-llama-{{CPP_TAG}}-bin-ubuntu-cuda-12.8-x64.tar.gz && '
        f'rm -f *.tar.gz')
+    tag_stamp.write_text(CPP_TAG, encoding='utf-8')
     print(f'[并行任务] llama.cpp {{CPP_TAG}} 就绪', flush=True)
 
 def ts(*a, timeout=60):
@@ -858,8 +920,8 @@ def _start_mcp_bridge():
 
 def prepare_tailscale():
     if not Path(TS).exists():
-        sh('curl -fsSL https://pkgs.tailscale.com/stable/tailscale_1.104.1_amd64.tgz | tar -xz -C /content && '
-           'mv /content/tailscale_1.104.1_amd64 /content/tsbin')
+        sh('curl -fsSL https://pkgs.tailscale.com/stable/tailscale_1.106.3_amd64.tgz | tar -xz -C /content && '
+           'mv /content/tailscale_1.106.3_amd64 /content/tsbin')
     TS_DIR.mkdir(parents=True, exist_ok=True)
     Path('/var/run/tailscale').mkdir(parents=True, exist_ok=True)
     if ts_state() in ('', 'NoState', 'Stopped'):
@@ -1254,6 +1316,52 @@ if fam == 'qwen38_fn':
         '{{%- if loop.index0 > ns.last_query_index and reasoning_content %}}',
         1,
     )
+elif fam == 'qwen4':
+    old_qwen4_effort = '''{{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}}
+    {{{{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported efforts are xhigh, high, low and off.') -}}}}
+{{%- endif -%}}
+{{%- if enable_thinking is none -%}}
+    {{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}}
+{{%- elif enable_thinking -%}}
+    {{%- if reasoning_effort == 'off' -%}}
+        {{{{- raise_exception('Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.') -}}}}
+    {{%- endif -%}}
+    {{%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}}
+{{%- else -%}}
+    {{%- if reasoning_effort is not none and reasoning_effort != 'off' -%}}
+        {{{{- raise_exception('Conflicting thinking settings: enable_thinking=false with reasoning_effort=' ~ reasoning_effort ~ '.') -}}}}
+    {{%- endif -%}}
+    {{%- set effort = 'off' -%}}
+{{%- endif -%}}'''
+    new_qwen4_effort = '''{{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'medium', 'low', 'off') -%}}
+    {{{{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported efforts are xhigh, high, medium, low and off.') -}}}}
+{{%- endif -%}}
+{{%- if enable_thinking is true and reasoning_effort == 'off' -%}}
+    {{{{- raise_exception('Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.') -}}}}
+{{%- endif -%}}
+{{%- if enable_thinking is false or reasoning_effort == 'off' -%}}
+    {{%- set effort = 'off' -%}}
+    {{%- set reasoning_instructions = '' -%}}
+{{%- else -%}}
+    {{%- set resolved_reasoning_effort = reasoning_effort if reasoning_effort is not none else '@default@' -%}}
+    {{%- set effort = 'high' if resolved_reasoning_effort == 'medium' else resolved_reasoning_effort -%}}
+    {{%- if resolved_reasoning_effort == 'xhigh' -%}}
+        {{%- set reasoning_instructions = @xhigh@ -%}}
+    {{%- elif resolved_reasoning_effort == 'high' -%}}
+        {{%- set reasoning_instructions = @high@ -%}}
+    {{%- elif resolved_reasoning_effort == 'medium' -%}}
+        {{%- set reasoning_instructions = @medium@ -%}}
+    {{%- elif resolved_reasoning_effort == 'low' -%}}
+        {{%- set reasoning_instructions = @low@ -%}}
+    {{%- endif -%}}
+{{%- endif -%}}'''
+    old_qwen4_header = "{{{{- '<|im_start|>system\\\\n' + 'Reasoning effort is set to ' + effort + '.' -}}}}"
+    new_qwen4_header = "{{{{- '<|im_start|>system\\\\n' + 'Reasoning effort is set to ' + effort + '.' + ('\\\\n' + reasoning_instructions if reasoning_instructions else '') -}}}}"
+    assert old_qwen4_effort in tmpl_str and old_qwen4_header in tmpl_str, '未找到预期的 qwen4 reasoning_effort 模板块'
+    new_qwen4_effort = new_qwen4_effort.replace('@default@', SPEC.get('reasoning_effort_default') or 'high')
+    for _lvl, _txt in SPEC['effort_prompts'].items():
+        new_qwen4_effort = new_qwen4_effort.replace('@%s@' % _lvl, json.dumps(_txt, ensure_ascii=False))
+    tmpl_str = tmpl_str.replace(old_qwen4_effort, new_qwen4_effort, 1).replace(old_qwen4_header, new_qwen4_header, 1)
 elif fam == 'gemma4':
     old_think_body = '''        {{{{- '<|think|>\\\\n' -}}}}
         {{%- set ns.prev_message_type = 'think' -%}}'''
@@ -1425,10 +1533,12 @@ load_flags = ['--lazy-mode', 'off'] if ple_in_tmpfs else ['-lm', 'none', '--lazy
 server_args = ['-m', str(MODEL)]
 if MMPROJ:
     server_args += ['--mmproj', str(MMPROJ)]
-if DRAFT and SPEC.get('mtp_n_max'):
-    server_args += ['--model-draft', str(DRAFT), '--spec-type', 'draft-mtp',
-                    '--spec-draft-n-max', str(SPEC['mtp_n_max']),
-                    '--spec-draft-p-min', str(SPEC['mtp_p_min'])]
+if SPEC.get('mtp_n_max') and (DRAFT or SPEC.get('mtp_builtin')):
+    if DRAFT:
+        server_args += ['--model-draft', str(DRAFT)]
+    server_args += ['--spec-type', 'draft-mtp', '--spec-draft-n-max', str(SPEC['mtp_n_max'])]
+    if SPEC.get('mtp_p_min') is not None:
+        server_args += ['--spec-draft-p-min', str(SPEC['mtp_p_min'])]
 if LORA:
     server_args += ['--lora', str(LORA)]
 if SPEC.get('extra_server_flags'):
@@ -1450,6 +1560,8 @@ server_args += [
     '--ui-mcp-proxy',
     '--reasoning', 'on',
 ]
+if LOCAL_MCP_IP:
+    server_args += ['--ui-mcp-proxy-allow-private-urls']
 if SPEC.get('reasoning_effort_default'):
     server_args += ['--reasoning-effort', SPEC['reasoning_effort_default']]
 server_args += [
@@ -1620,9 +1732,10 @@ for procdir in Path('/proc').iterdir():
     try:
         args = (procdir / 'cmdline').read_bytes().decode().split('\\0')
         if args and Path(args[0]).name == 'llama-server':
-            flags = ('--alias', '--mmproj', '--model-draft', '--lora', '-c', '--parallel', '--predict', '--spec-draft-n-max', '--spec-draft-p-min', '--reasoning', '--reasoning-effort', '--cache-ram', '--ui-config-file', '--temp', '--top-p', '--top-k', '--min-p', '--repeat-penalty', '--repeat-last-n', '--presence-penalty', '--frequency-penalty', '--dry-multiplier', '--dry-base', '--dry-allowed-length', '--dry-penalty-last-n', '--batch-size', '--ubatch-size', '--cache-type-k', '--cache-type-v', '-lm', '--lazy-mode', '-ot', '--n-cpu-moe')
+            flags = ('--alias', '--mmproj', '--model-draft', '--lora', '-c', '--parallel', '--predict', '--spec-type', '--spec-draft-n-max', '--spec-draft-p-min', '--reasoning', '--reasoning-effort', '--cache-ram', '--ui-config-file', '--temp', '--top-p', '--top-k', '--min-p', '--repeat-penalty', '--repeat-last-n', '--presence-penalty', '--frequency-penalty', '--dry-multiplier', '--dry-base', '--dry-allowed-length', '--dry-penalty-last-n', '--batch-size', '--ubatch-size', '--cache-type-k', '--cache-type-v', '-lm', '--lazy-mode', '-ot', '--n-cpu-moe')
             print('实际启动参数:', json.dumps({{k: args[args.index(k) + 1] for k in flags if k in args}}, ensure_ascii=False))
-            print('WebUI MCP 代理已启用:', '--ui-mcp-proxy' in args)
+            print('WebUI MCP 代理已启用:', '--ui-mcp-proxy' in args,
+                  '| 允许 MCP 代理访问私有 URL:', '--ui-mcp-proxy-allow-private-urls' in args)
     except (FileNotFoundError, PermissionError, IndexError):
         pass
 print('GPU:', subprocess.getoutput('nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free --format=csv,noheader'))
