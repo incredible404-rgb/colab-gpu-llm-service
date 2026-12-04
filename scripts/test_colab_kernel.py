@@ -1,8 +1,9 @@
-"""Generation tests for the 3.8fn-only kernel (no network, no Drive writes)."""
+"""Generation tests for the Colab G4 kernel (no network, no Drive writes)."""
 import ast
 import contextlib
 import io
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,37 @@ CFG = {
     'local_tailscale_ip': '192.0.2.1',
 }
 
+ACTIVE_SLUGS = ['qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b']
+
+# Exact header from unsloth/Qwen4-35B-A3B-GGUF at the pinned revision.
+QWEN4_HEADER = r"""{%- set enable_thinking = enable_thinking | default(none) -%}
+{%- if enable_thinking is not none and enable_thinking is not boolean -%}
+    {{- raise_exception('Unexpected enable_thinking ' ~ enable_thinking ~ '. Expected true, false or none.') -}}
+{%- endif -%}
+{%- set reasoning_effort = reasoning_effort | default(none) -%}
+{%- if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}
+    {{- raise_exception('Unexpected reasoning effort ' ~ reasoning_effort ~ '. Supported efforts are xhigh, high, low and off.') -}}
+{%- endif -%}
+{%- if enable_thinking is none -%}
+    {%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}
+{%- elif enable_thinking -%}
+    {%- if reasoning_effort == 'off' -%}
+        {{- raise_exception('Conflicting thinking settings: enable_thinking=true with reasoning_effort=off.') -}}
+    {%- endif -%}
+    {%- set effort = reasoning_effort if reasoning_effort is not none else 'high' -%}
+{%- else -%}
+    {%- if reasoning_effort is not none and reasoning_effort != 'off' -%}
+        {{- raise_exception('Conflicting thinking settings: enable_thinking=false with reasoning_effort=' ~ reasoning_effort ~ '.') -}}
+    {%- endif -%}
+    {%- set effort = 'off' -%}
+{%- endif -%}
+{%- set preserve_thinking = preserve_thinking | default(true) -%}
+{%- if preserve_thinking is not none and preserve_thinking is not boolean -%}
+    {{- raise_exception('Unexpected preserve_thinking ' ~ preserve_thinking ~ '. Expected true, false or none.') -}}
+{%- endif -%}
+{%- set preserve_thinking = true if preserve_thinking is none else preserve_thinking -%}
+{{- '<|im_start|>system\n' + 'Reasoning effort is set to ' + effort + '.' -}}"""
+
 
 def _cell(nb, cell_id):
     return ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == cell_id))
@@ -30,8 +62,8 @@ def _runtime_spec(src):
 
 
 class RegistryTests(unittest.TestCase):
-    def test_only_38fn_quants(self):
-        self.assertEqual(list(ck.MODELS), ['qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'])
+    def test_active_models_in_order(self):
+        self.assertEqual(list(ck.MODELS), ACTIVE_SLUGS)
 
     def test_ple_shard_registered_and_first_to_tmpfs(self):
         for spec in ck.ALL_MODELS.values():
@@ -81,11 +113,137 @@ class NotebookTests(unittest.TestCase):
         self.assertNotIn("ROOT / 'IQ4_XS'", src)
         self.assertIn('st_blocks * 512 >= size', src)
 
-    def test_hot_switch_lists_only_38fn(self):
+    def test_hot_switch_lists_active_models(self):
         for nb in self.nbs.values():
             sw = _cell(nb, 'hot-switch')
             options = json.loads(sw.split('# @param ', 1)[1].split('\n', 1)[0])
-            self.assertEqual(sorted(options), ['gemma4-31b', 'glm53-flash', 'qwen38-27b-rvn', 'qwen38-huihui-v2'])
+            self.assertEqual(sorted(options), sorted(ACTIVE_SLUGS))
+
+    def _server_args(self, nb):
+        src = _cell(nb, 'persistent-setup')
+        args_code = src[src.index('load_flags = '):src.index('expected_fp = ')]
+        spec = _runtime_spec(src)
+        paths = {f['role']: f['path'] for f in spec['files']}
+        local_ip = next(line for line in src.splitlines() if line.startswith('LOCAL_MCP_IP = '))
+        ns = {
+            'SPEC': spec, 'MODEL': paths['model'], 'MMPROJ': paths.get('mmproj'),
+            'DRAFT': paths.get('draft'), 'LORA': paths.get('lora'),
+            'ple_in_tmpfs': True, 'SLOT_SAVE_DIR': '/test/slots', 'PROMPT_CACHE_MIB': 16384,
+            'TOTAL_CONTEXT_TOKENS': 262144, 'PARALLEL_SLOTS': 1, 'PORT': 8081,
+            'MODEL_ALIAS': spec['alias'], 'CHAT_TMPL': 'template.jinja', 'UI_CFG': 'ui.json',
+            'UBATCH_SIZE': 512, 'MAX_OUTPUT_TOKENS': 65536,
+        }
+        exec(local_ip + '\n' + args_code, ns)
+        return ns['server_args']
+
+    def test_builtin_and_external_mtp_args(self):
+        args = self._server_args(self.nbs['qwen4-35b-a3b'])
+        spec_arg = args.index('--spec-type')
+        self.assertEqual(args[spec_arg:spec_arg + 6],
+                         ['--spec-type', 'draft-mtp', '--spec-draft-n-max', '2', '--spec-draft-p-min', '0.50'])
+        self.assertNotIn('--model-draft', args)
+
+        args = self._server_args(self.nbs['qwen38-huihui-v2'])
+        huihui = ck.MODELS['qwen38-huihui-v2']
+        draft_path = next(f['path'] for f in huihui['files'] if f['role'] == 'draft')
+        draft_arg = args.index('--model-draft')
+        self.assertEqual(args[draft_arg:draft_arg + 8],
+                         ['--model-draft', draft_path, '--spec-type', 'draft-mtp',
+                          '--spec-draft-n-max', str(huihui['mtp_n_max']),
+                          '--spec-draft-p-min', str(huihui['mtp_p_min'])])
+
+    def test_mcp_private_urls_require_local_bridge(self):
+        spec = ck.MODELS['qwen4-35b-a3b']
+        for ip in (CFG['local_tailscale_ip'], ''):
+            with self.subTest(ip=ip):
+                nb = ck.build_notebook_dict(spec, {**CFG, 'local_tailscale_ip': ip})
+                args = self._server_args(nb)
+                self.assertIn('--ui-mcp-proxy', args)
+                self.assertEqual('--ui-mcp-proxy-allow-private-urls' in args, bool(ip))
+
+    def test_prepare_llama_cpp_requires_binary_and_matching_tag(self):
+        src = _cell(self.nbs['qwen4-35b-a3b'], 'persistent-setup')
+        setup = '\n'.join(line for line in src.splitlines() if line.startswith(('CPP_TAG = ', 'CPP_URL = ')))
+        prepare_fn = next(node for node in ast.parse(src).body
+                          if isinstance(node, ast.FunctionDef) and node.name == 'prepare_llama_cpp')
+        for cached_binary, cached_tag in ((True, 'b12973'), (True, 'b12032'), (True, None), (False, 'b12973')):
+            with self.subTest(binary=cached_binary, tag=cached_tag), tempfile.TemporaryDirectory() as td:
+                dist = Path(td) / 'llama-dist'
+                dist.mkdir()
+                binary = dist / 'llama-server'
+                stamp = dist / '.cpp-tag'
+                if cached_binary:
+                    binary.touch()
+                if cached_tag is not None:
+                    stamp.write_text(cached_tag + '\n', encoding='utf-8')
+
+                def extract(_cmd):
+                    self.assertEqual(list(dist.iterdir()), [])
+                    binary.touch()
+
+                sh = mock.Mock(side_effect=extract)
+                ns = {'DIST': dist, 'shutil': shutil, 'sh': sh, 'print': mock.Mock()}
+                exec(setup + '\n' + ast.get_source_segment(src, prepare_fn), ns)
+                self.assertEqual(ns['CPP_TAG'], 'b12973')
+                ns['prepare_llama_cpp']()
+                self.assertTrue(binary.exists())
+                if cached_binary and cached_tag == 'b12973':
+                    sh.assert_not_called()
+                else:
+                    sh.assert_called_once()
+                    cmd = sh.call_args.args[0]
+                    self.assertIn('llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
+                    self.assertIn('cudart-llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
+                    self.assertEqual(stamp.read_text(encoding='utf-8'), 'b12973')
+
+    def test_qwen4_effort_template(self):
+        src = _cell(self.nbs['qwen4-35b-a3b'], 'persistent-setup')
+        spec = _runtime_spec(src)
+        patch_code = src[src.index('universal_effort_block = '):src.index('fam = ')].strip()
+        family = next(node for node in ast.parse(src).body if isinstance(node, ast.If)
+                      and ast.unparse(node.test) == "fam == 'qwen38_fn'")
+        patch_code += '\nfam = SPEC["template_family"]\n' + ast.get_source_segment(src, family)
+
+        suffix = "\n{{- '<think></think>' -}}"
+        ns = {'SPEC': spec, 'tmpl_str': QWEN4_HEADER + suffix, 'json': json}
+        exec(patch_code, ns)
+        patched = ns['tmpl_str']
+        self.assertIn("('xhigh', 'high', 'medium', 'low', 'off')", patched)
+        self.assertIn("'high' if resolved_reasoning_effort == 'medium'", patched)
+        self.assertTrue(patched.endswith(suffix))
+        with self.assertRaisesRegex(AssertionError, 'qwen4'):
+            exec(patch_code, {**ns, 'tmpl_str': QWEN4_HEADER.replace('Reasoning effort is set to', 'Effort:')})
+
+        try:
+            import jinja2
+        except ImportError:
+            return  # Rendering is additionally checked when the optional test dependency is present.
+
+        def raise_exception(message):
+            raise ValueError(message)
+
+        tmpl = jinja2.Environment().from_string(patched, globals={'raise_exception': raise_exception})
+        rendered = {}
+        for level, prompt in spec['effort_prompts'].items():
+            native = 'high' if level == 'medium' else level
+            rendered[level] = tmpl.render(reasoning_effort=level)
+            self.assertEqual(rendered[level], f'<|im_start|>system\nReasoning effort is set to {native}.\n{prompt}<think></think>')
+        self.assertEqual(len(set(rendered.values())), 4)
+        self.assertEqual(tmpl.render(), rendered['high'])
+        self.assertEqual(tmpl.render(enable_thinking=True, reasoning_effort='medium'), rendered['medium'])
+        for settings in ({'reasoning_effort': 'off'}, {'enable_thinking': False},
+                         {'enable_thinking': False, 'reasoning_effort': 'off'},
+                         {'enable_thinking': False, 'reasoning_effort': 'high'}):
+            with self.subTest(settings=settings):
+                self.assertEqual(tmpl.render(**settings), '<|im_start|>system\nReasoning effort is set to off.<think></think>')
+        with self.assertRaisesRegex(ValueError, 'Conflicting thinking settings'):
+            tmpl.render(enable_thinking=True, reasoning_effort='off')
+        for level in ('none', 'minimal', 'max', 'unknown'):
+            with self.subTest(level=level), self.assertRaisesRegex(ValueError, 'Unexpected reasoning effort'):
+                tmpl.render(reasoning_effort=level)
+        for field in ('enable_thinking', 'preserve_thinking'):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, f'Unexpected {field}'):
+                tmpl.render(**{field: 'false'})
 
     def test_unsloth_high_shim_stripped_before_effort_patch(self):
         src = _cell(self.nbs['qwen38-huihui-v2'], 'persistent-setup')
