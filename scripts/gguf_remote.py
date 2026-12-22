@@ -18,10 +18,19 @@ class GGUFError(ValueError):
     pass
 
 
+def request(url: str, headers: dict) -> urllib.request.Request:
+    """A request whose token stays with the host it was made for: urllib copies ordinary headers to wherever a
+    redirect leads, and Hugging Face redirects every file to a CDN."""
+    req = urllib.request.Request(url, headers={k: v for k, v in headers.items() if k != 'Authorization'})
+    if 'Authorization' in headers:
+        req.add_unredirected_header('Authorization', headers['Authorization'])
+    return req
+
+
 def http_fetcher(url: str, headers: dict | None = None, timeout: float = 30):
     """fetch(start, end) -> the bytes [start, end) of url (fewer at the end of the file)."""
     def fetch(start: int, end: int) -> bytes:
-        req = urllib.request.Request(url, headers={**(headers or {}), 'Range': f'bytes={start}-{end - 1}'})
+        req = request(url, {**(headers or {}), 'Range': f'bytes={start}-{end - 1}'})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status != 206 and start:
                 raise GGUFError('the server ignored the byte range')

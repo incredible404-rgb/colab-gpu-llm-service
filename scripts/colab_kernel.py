@@ -623,8 +623,9 @@ def _is_debug_test(test: ast.AST) -> bool:
     return isinstance(test, ast.Name) and test.id == 'DEBUG_VERIFY'
 
 
-def _assert_prod_startup(src: str) -> list[str]:
-    """DEBUG_VERIFY=False 路径不得出现 /props、sha256、spell 或四档推理请求。"""
+def _assert_prod_startup(src: str, spec: dict | None = None) -> list[str]:
+    """DEBUG_VERIFY=False 路径不得出现 /props、sha256、spell 或四档推理请求。spec 的名字是数据，不算在内：模型完全可以叫 spell。"""
+    names = [str((spec or {}).get(k) or '') for k in ('banner', 'title', 'alias', 'slug')]
     tree = ast.parse(src)
     if not tree.body or not isinstance(tree.body[0], ast.Assign):
         raise RuntimeError('首格第一条语句必须是 DEBUG_VERIFY = False')
@@ -659,11 +660,20 @@ def _assert_prod_startup(src: str) -> list[str]:
         def visit_Constant(self, node):
             if self.in_debug or not isinstance(node.value, str):
                 return
+            text = node.value
+            for name in filter(None, names):
+                text = text.replace(name, '')
             for bad in _PROD_FORBIDDEN:
-                if bad in node.value:
+                if bad in text:
                     raise RuntimeError('DEBUG_VERIFY=False 路径出现 %s: %s' % (bad, node.value[:160]))
             if node.value.startswith('http') or '/v1/' in node.value:
                 self.http.append(node.value)
+
+        def visit_Call(self, node):
+            # SPEC 和 WebUI 设置也是数据。
+            if ast.unparse(node.func) == 'json.loads' and all(isinstance(a, ast.Constant) for a in node.args):
+                return
+            self.generic_visit(node)
 
         def visit_Attribute(self, node):
             if not self.in_debug and node.attr in ('sha256', 'spell'):
@@ -1986,7 +1996,7 @@ display(widgets.VBox([widgets.HBox([guard_button, stop_button]), stop_status]))
         if cell['cell_type'] == 'code':
             ast.parse(''.join(cell['source']))
     setup_src = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
-    _assert_prod_startup(setup_src)
+    _assert_prod_startup(setup_src, spec)
 
     return nb
 
@@ -2103,7 +2113,7 @@ def generate_one(slug: str, argv: list[str] | None = None) -> tuple[dict, str]:
 
     nb = build_notebook_dict(spec, config)
     setup_src = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
-    prod_urls = _assert_prod_startup(setup_src)
+    prod_urls = _assert_prod_startup(setup_src, spec)
     _selftest_boot_fp(setup_src)
     print('Prod-path HTTP (no /props):', prod_urls)
     nb_json = json.dumps(nb, ensure_ascii=False, indent=1) + '\n'

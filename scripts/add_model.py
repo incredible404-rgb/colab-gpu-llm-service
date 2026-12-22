@@ -36,8 +36,9 @@ from stdio_utf8 import force_utf8
 HUB = 'https://huggingface.co'
 AGENT = 'colab-gpu-llm-service'
 GIB = 1024 ** 3
-# The G4 every model here is planned for: 97,887 MiB of video memory, 176 GiB of host memory.
-GPU_MIB = 97_887
+# The G4 every model here is planned for. Of its 97,887 MiB a program gets 97,251 (measured: used plus free);
+# the rest of the difference is a margin, since a miss costs a download on a paid GPU.
+GPU_MIB = 96_500
 # Compute buffers, recurrent state and the draft context. Measured 6.4 GiB on Qwen4-35B at 256K; rounded up.
 OVERHEAD = 7 * GIB
 MAX_FILES = 150 * GIB
@@ -102,7 +103,7 @@ def _headers() -> dict:
 
 
 def _get_json(url: str, timeout: float = 20):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=_headers()), timeout=timeout) as resp:
+    with urllib.request.urlopen(gguf.request(url, _headers()), timeout=timeout) as resp:
         return json.loads(resp.read().decode('utf-8'))
 
 
@@ -200,6 +201,8 @@ def kv_cache_bytes(kv: dict, context: int) -> int:
     heads, layers = arch('attention.head_count', 0), int(arch('block_count', 0))
     interval, recurrent = arch('full_attention_interval'), arch('attention.recurrent_layers')
     window, windowed = arch('attention.sliding_window', 0), arch('attention.sliding_window_pattern')
+    # Sparse attention (DSA, QSA) keeps an index of keys beside the cache.
+    index = arch('attention.indexer.head_count', 0) * arch('attention.indexer.key_length', 0)
     total = 0.0
     for layer in range(layers):
         if isinstance(recurrent, list):
@@ -212,7 +215,8 @@ def kv_cache_bytes(kv: dict, context: int) -> int:
         if window and isinstance(windowed, list) and at(windowed, layer, False):
             key, value = arch('attention.key_length_swa', key), arch('attention.value_length_swa', value)
             cells = min(context, window + 2048)
-        total += cells * at(arch('attention.head_count_kv', heads), layer) * (key + value) * KV_BYTES
+        n_kv = at(arch('attention.head_count_kv', heads), layer)
+        total += cells * (n_kv * (key + value) + (index if n_kv else 0)) * KV_BYTES
     return int(total)
 
 
@@ -372,12 +376,17 @@ def make_entry(found: dict, choice: dict) -> dict:
     listed = {**ck.MODELS, **ck.load_user_models()}
     for slug, spec in listed.items():
         first = spec['files'][0]
-        same_file = (first['repo'], first['rev'], first['path']) == (repo, rev, choice['files'][0]['path'])
-        if same_file or spec['alias'].lower() == alias.lower():
+        if (first['repo'], first['rev'], first['path']) == (repo, rev, choice['files'][0]['path']):
             raise AddError(f'清单里已经有它了：{spec.get("display", {}).get("name") or spec["alias"]}。', slug=slug)
-    slug = _slug(alias, {**ck.ALL_MODELS, **listed})
     name = alias[:-len(quant)].rstrip('-_.') if quant and alias.endswith(quant) else alias
-    shown = f'{name} ({quant})' if quant and name else alias
+    # llama-server is known by its alias alone, and many people name their files alike: a taken one gets the
+    # uploader's name, another version of the same repository its revision too.
+    taken, owner = {spec['alias'].lower() for spec in listed.values()}, repo.split('/')[0]
+    marks = next(m for m in ((), (owner,), (owner, rev[:7]), (owner, rev)) if '-'.join((alias, *m)).lower() not in taken)
+    alias = '-'.join((alias, *marks))
+    name = ' · '.join((name or alias, *marks))
+    slug = _slug(alias, {**ck.ALL_MODELS, **listed})
+    shown = f'{name} ({quant})' if quant else name
     arch = kv['general.architecture']
     mtp = arch in MTP_ARCHS and bool(kv.get(arch + '.nextn_predict_layers')) and any('nextn' in t for t in tensors)
     size = re.search(r'(?<![A-Za-z0-9])\d+(?:\.\d+)?B(?:-A\d+(?:\.\d+)?B)?(?![A-Za-z0-9])', alias)
@@ -399,7 +408,8 @@ def make_entry(found: dict, choice: dict) -> dict:
                     'note': '' if context >= CONTEXTS[0] else f'上下文 {context // 1024}K'},
         'notebook': f'{slug}-g4-colab.ipynb', 'drive_key': key, 'env_key': key.upper(), 'placeholder': f'<YOUR_{key.upper()}>',
         'alias': alias, 'title': f'{shown} · Colab G4', 'banner': f'⚡ {shown}',
-        'root_dir': f'/content/{slug}', 'ts_hostname': f'{slug[:50].strip("-")}-colab',
+        # Not /content/<slug>: the name is a stranger's, and loading another model deletes this folder.
+        'root_dir': f'/content/added/{slug}', 'ts_hostname': f'{slug[:50].strip("-")}-colab',
         'min_vram_mib': fit['need_mib'], 'ram_reserve_gib': 45,
         'ple_shard_name': Path(choice['files'][table[0]]['path']).name if table else None,
         'template_family': family, 'context': context, **sampling(kv, repo, rev, found['card']),

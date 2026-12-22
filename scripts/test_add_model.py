@@ -158,6 +158,39 @@ class HeaderTests(unittest.TestCase):
                 gguf.read_header(lambda s, e, raw=raw: raw[s:e], 1000)
 
 
+class TokenTests(unittest.TestCase):
+    def test_the_token_does_not_follow_a_redirect_to_another_host(self):
+        import http.server
+        import threading
+        seen = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen[self.server.name] = self.headers.get('Authorization'), self.headers.get('Range')
+                if self.server.name == 'hub':
+                    self.send_response(302)
+                    self.send_header('Location', f'http://127.0.0.1:{cdn.server_port}/file')
+                    self.end_headers()
+                else:
+                    self.send_response(206)
+                    self.end_headers()
+                    self.wfile.write(b'GGUF')
+
+            def log_message(self, *args):
+                pass
+
+        servers = [http.server.HTTPServer(('127.0.0.1', 0), Handler) for _ in range(2)]
+        hub, cdn = servers
+        hub.name, cdn.name = 'hub', 'cdn'
+        for server in servers:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        fetch = gguf.http_fetcher(f'http://127.0.0.1:{hub.server_port}/file', {'Authorization': 'Bearer t'})
+        self.assertEqual(fetch(0, 4), b'GGUF')
+        self.assertEqual(seen, {'hub': ('Bearer t', 'bytes=0-3'), 'cdn': (None, 'bytes=0-3')})
+
+
 class ChoiceTests(unittest.TestCase):
     def test_shards_are_grouped_and_side_files_left_out(self):
         names = ['Q8_0/m-Q8_0-00002-of-00002.gguf', 'Q8_0/m-Q8_0-00001-of-00002.gguf', 'm-Q4_K_M.gguf', 'm-Q2_K-00001-of-00003.gguf',
@@ -177,7 +210,8 @@ class ChoiceTests(unittest.TestCase):
         # Qwen4-35B-A3B Unbound Q8_0 at 256K: 45.6 GiB in use on a G4 (2026-12-21).
         kv = {'general.architecture': 'qwen4exp', 'qwen4exp.block_count': 41, 'qwen4exp.context_length': 1048576,
               'qwen4exp.attention.head_count': 16, 'qwen4exp.attention.head_count_kv': 2, 'qwen4exp.attention.key_length': 256,
-              'qwen4exp.attention.value_length': 256, 'qwen4exp.attention.recurrent_layers': [i % 4 != 3 for i in range(41)]}
+              'qwen4exp.attention.value_length': 256, 'qwen4exp.attention.indexer.head_count': 4,
+              'qwen4exp.attention.indexer.key_length': 128, 'qwen4exp.attention.recurrent_layers': [i % 4 != 3 for i in range(41)]}
         fit = am.plan(38_232_743_872 + 902_822_592, 60_896_054_080, kv)
         self.assertEqual((fit['fits'], fit['context']), (True, 262_144))
         self.assertTrue(45.6 <= fit['need_mib'] / 1024 <= 49, fit)
@@ -232,6 +266,23 @@ class AddTests(AddModelCase):
         self.assertEqual(list(json.loads(self.runners.read_text(encoding='utf-8'))), [*ck.MODELS, 'm-8b-instruct-q4-k-m'])
         self.assertFalse(self.run_cli('remove', next(iter(ck.MODELS)))[1]['ok'], 'only added models can be removed')
 
+    def test_the_same_file_name_from_someone_else_is_another_model(self):
+        self.hub(self.FILES)
+        first = self.run_cli('add', 'alice/M-GGUF')[1]
+        second = self.run_cli('add', 'bob/M-GGUF')[1]
+        self.assertEqual((second['ok'], second['alias'], second['name']), (True, 'M-8B-Instruct-Q8_0-bob', 'M-8B-Instruct · bob (Q8_0)'))
+        self.assertNotEqual(first['slug'], second['slug'])
+        self.assertIn('已经有它了', self.run_cli('add', 'bob/M-GGUF')[1]['error'])
+
+    def test_a_name_that_means_something_to_the_notebook_stays_a_name(self):
+        self.hub({'spell-sha256-Q8_0.gguf': one_file(10 ** 9), 'drive.gguf': one_file(2 * 10 ** 9)})
+        for choice in ('spell-sha256-Q8_0', 'drive'):
+            out = self.run_cli('add', 'org/M', '--choice', choice)[1]
+            self.assertTrue(out['ok'], out)
+            spec = ck.load_user_models()[out['slug']]
+            self.assertEqual(spec['root_dir'], '/content/added/' + out['slug'])
+            ck.build_notebook_dict(spec, CFG)  # refuses a boot script that asks for what production must not
+
     def test_a_template_of_no_known_family_is_left_as_it_is(self):
         self.hub(self.FILES)
         spec = am.make_entry(found := am.look('org/M-GGUF'), found['choices'][0])
@@ -272,7 +323,7 @@ class AddTests(AddModelCase):
     def test_what_cannot_run_is_said_before_anything_is_written(self):
         no_template = {k: v for k, v in LLAMA.items() if k != 'tokenizer.chat_template'}
         cases = {'聊天模板': no_template, '不是对话模型': {**LLAMA, 'llama.pooling_type': 1},
-                 '还不支持': {**{k.replace('llama.', 'novel.'): v for k, v in LLAMA.items()}, 'general.architecture': 'novel'}}
+                 '还不支持': {**{k.replace('llama.', 'newarch.'): v for k, v in LLAMA.items()}, 'general.architecture': 'newarch'}}
         for said, kv in cases.items():
             self.hub({'M-Q8_0.gguf': one_file(10 ** 9, kv)})
             code, out = self.run_cli('add', 'org/M')
