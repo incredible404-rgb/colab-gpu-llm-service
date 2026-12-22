@@ -20,7 +20,8 @@ CFG = {
     'local_tailscale_ip': '192.0.2.1',
 }
 
-ACTIVE_SLUGS = ['qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b']
+ACTIVE_SLUGS = ['qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b',
+                'qwen4-35b-unbound']
 
 # Exact header from unsloth/Qwen4-35B-A3B-GGUF at the pinned revision.
 QWEN4_HEADER = r"""{%- set enable_thinking = enable_thinking | default(none) -%}
@@ -131,7 +132,7 @@ class NotebookTests(unittest.TestCase):
             'ple_in_tmpfs': True, 'SLOT_SAVE_DIR': '/test/slots', 'PROMPT_CACHE_MIB': 16384,
             'TOTAL_CONTEXT_TOKENS': 262144, 'PARALLEL_SLOTS': 1, 'PORT': 8081,
             'MODEL_ALIAS': spec['alias'], 'CHAT_TMPL': 'template.jinja', 'UI_CFG': 'ui.json',
-            'UBATCH_SIZE': 512, 'MAX_OUTPUT_TOKENS': 65536,
+            'UBATCH_SIZE': 512, 'MAX_OUTPUT_TOKENS': 65536, 'SERVICE_FQDN': 'qwen.example.ts.net',
         }
         exec(local_ip + '\n' + args_code, ns)
         return ns['server_args']
@@ -151,6 +152,15 @@ class NotebookTests(unittest.TestCase):
                          ['--model-draft', draft_path, '--spec-type', 'draft-mtp',
                           '--spec-draft-n-max', str(huihui['mtp_n_max']),
                           '--spec-draft-p-min', str(huihui['mtp_p_min'])])
+
+    def test_the_service_address_may_reach_the_server(self):
+        # With --ui-mcp-proxy llama-server answers only localhost unless told otherwise (403 for the whole tailnet).
+        for slug, nb in self.nbs.items():
+            with self.subTest(slug=slug):
+                args = self._server_args(nb)
+                self.assertEqual(args.count('--cors-origins'), 1)
+                origins = args[args.index('--cors-origins') + 1].split(',')
+                self.assertEqual(origins, ['http://qwen.example.ts.net:443', 'https://qwen.example.ts.net'])
 
     def test_mcp_private_urls_require_local_bridge(self):
         spec = ck.MODELS['qwen4-35b-a3b']

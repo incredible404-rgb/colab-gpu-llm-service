@@ -88,7 +88,7 @@ python -X utf8 scripts/colab_cli.py status                # balance, burn rate, 
 python -X utf8 scripts/colab_cli.py stop   --all          # release all + auto-fallback to colab_sync --release-all if needed
 ```
 
-- **Model slugs:** active `qwen38-huihui-v2` (default), `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`; archived ones such as `qwen38-fn` and `qwen38-fn-nl` start by slug too. `python -X utf8 scripts/colab_kernel.py --list` is the source of truth.
+- **Model slugs:** active `qwen38-huihui-v2` (default), `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`; archived ones such as `qwen38-fn` and `qwen38-fn-nl` start by slug too. `python -X utf8 scripts/colab_kernel.py --list` is the source of truth.
 - **Automatic fallback on stop:** If `colab sessions` shows an unnamed `[?]` assignment (for example, a session started from a browser tab or an orphaned CLI assignment), `colab_cli.py stop --all` (only that form escalates to releasing the whole account; after stopping one name, `stop <slug>` releases only the assignments that showed as `[?]` in two listings in a row, one endpoint at a time, and verifies; it never touches a session that has a local name, Colab-yoga's included, and never calls `stop_all`) works through these in order of cost: (1) when Colab-yoga is installed, its bridge `stop_all` (official unassign per endpoint, no browser needed); (2) if anything is left, `colab_sync.py --release-all` from the fallback track, which force-releases via `/tun/m/unassign` and verifies `0 active / 0.00 CU/h` (needs a browser driver); (3) otherwise it prints a hint to end the sessions by hand in Colab's web UI (Runtime, Manage sessions).
 - CLI sessions cannot read Colab Secrets or mount Drive; the kernel downloads from pinned Hugging Face revisions and forwards a local `HF_TOKEN` when present. The 5 active models use public weights and need no `HF_TOKEN`. G4 rejects `--high-mem`, and `colab exec` times out after 30 s unless `--timeout` is passed; the script handles both.
 
@@ -315,11 +315,11 @@ python -X utf8 check_local_mcp_bind.py
 | Path | Purpose |
 |---|---|
 | `SKILL.md` | agent-facing runbook (prerequisites, first boot, cheat sheet, troubleshooting; CLI primary + browser fallback) |
-| `scripts/colab_kernel.py` | unified G4 kernel & distributor (active `MODELS`: `qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`); also exports Colab-yoga's `colab_kernel_runners.json` |
+| `scripts/colab_kernel.py` | unified G4 kernel & distributor (active `MODELS`: `qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`); also exports Colab-yoga's `colab_kernel_runners.json` |
 | `scripts/archived_models.py` | archived model declarations (`ARCHIVED_MODELS`); they share the latest kernel and start by slug |
 | `scripts/colab_cli.py` | PRIMARY: headless Colab CLI launcher, status & stop (falls back to colab_sync), includes the `yoga` subcommand |
 | `scripts/colab_keepalive.py` | PRIMARY: detached 30s kernel heartbeat + 60s TFE ping + 45m /slots idle guard |
-| `scripts/make_g4_huihui_v2_notebook.py`, `make_31b_gemma4_notebook.py`, `make_27b_rvn_notebook.py`, `make_glm53_flash_notebook.py`, `make_qwen4_35b_notebook.py` | notebook generator entries for the active models |
+| `scripts/make_g4_huihui_v2_notebook.py`, `make_31b_gemma4_notebook.py`, `make_27b_rvn_notebook.py`, `make_glm53_flash_notebook.py`, `make_qwen4_35b_notebook.py`, `make_qwen4_35b_unbound_notebook.py` | notebook generator entries for the active models |
 | `scripts/make_g4_fn_notebook.py`, `make_g4_fn_nl_notebook.py` | generator entries for the archived `qwen38-fn` / `qwen38-fn-nl` |
 | `scripts/bench_ab.py` | A/B benchmark against a running service (decode / recall / tools / compare) |
 | `scripts/colab_sync.py` | FALLBACK: push/run cells in Colab Web (BrowserMCP→Playwriter→PW), /tun/m release |

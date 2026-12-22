@@ -99,6 +99,8 @@ API： https://qwen-api.example.com/v1
 
 运行时重启后 hostname 不变；tunnel token 和 API key 也不变。
 
+用自己的域名时，把 `https://qwen.example.com` 和 `https://qwen-api.example.com` 加进 llama-server 的 `--cors-origins`（逗号分隔），否则请求会被 403。
+
 ## 5. 保护网页
 
 Cloudflare Dashboard → **Zero Trust → Access controls → Applications → Add an application → Self-hosted**：

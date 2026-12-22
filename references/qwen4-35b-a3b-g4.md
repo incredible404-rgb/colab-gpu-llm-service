@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B-UD-Q8_K_XL · Colab G4
 
-使用 Unsloth Dynamic 3.1 8-bit GGUF 的 Qwen4-35B-A3B，采用 35B 总参数、3B 激活参数的 MoE 架构，支持视觉输入和原生 1M 上下文。主 GGUF 内置 BF16 MTP 草稿头，两片模型权重与视觉投影合计约 58.9 GiB。由 `colab_kernel.py` 统一生成，支持无头启动与现役模型间热切换。[Hugging Face 权重与模型卡](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/baa46a43ed24a6d0a8f058087cab2cae7f4e84cd)
+使用 Unsloth Dynamic 3.1 8-bit GGUF 的 Qwen4-35B-A3B，采用 35B 总参数、3B 激活参数的 MoE 架构，支持视觉输入和原生 1M 上下文。主 GGUF 内置 BF16 MTP 草稿头，两片模型权重与视觉投影合计约 58.9 GiB。由 `colab_kernel.py` 统一生成，支持无头启动与现役模型间热切换。[Hugging Face 权重与模型卡](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad)
 
 | 项目 | 值 |
 |---|---|
@@ -14,7 +14,7 @@
 
 | 角色 | 文件 | 字节 | SHA-256 |
 |---|---|---:|---|
-| model（内置 BF16 MTP） | `UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf` | `40_530_169_952` | `fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7` |
+| model（内置 BF16 MTP） | `UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf` | `40_530_169_952` | `30782cc438e6bf541166a1794252426276413fcb038ad1acd742ebc543011ee8` |
 | shard（含 PLE 表） | `UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf` | `21_760_487_616` | `537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e` |
 | mmproj | `mmproj-BF16.gguf` | `902_822_144` | `db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e` |
 

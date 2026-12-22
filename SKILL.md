@@ -26,7 +26,7 @@ description: 在 Google Colab 付费 GPU（默认 G4 96GB）上部署并管理 G
 | Python 依赖 | 仅 `requests`，其余为标准库 | `pip install requests` |
 | 官方 Colab CLI | **google-colab-cli 0.8.0**（需 Python ≥ 3.12，`uv tool install` 自动管理，或复用 Colab-yoga 内置 Python），固定此版本：保活机制按它 21–35 分钟回收实例的行为设计 | 见下 |
 | Tailscale | 本机已安装并登录（客户端 ≥ 1.78）；tailnet 里建好 `svc:qwen` Service、`tag:colab` 标签、OAuth 客户端，并在 DNS 设置里开启 **MagicDNS** 与 **HTTPS Certificates** | `tailscale version` |
-| HF 令牌（可选） | 现役 5 个模型都是公开权重，不需要；仅受限/限速模型才用；本机 `HF_TOKEN` 环境变量或 `~/.cache/huggingface/token` 会被自动转发到运行时 | |
+| HF 令牌（可选） | 现役 6 个模型都是公开权重，不需要；仅受限/限速模型才用；本机 `HF_TOKEN` 环境变量或 `~/.cache/huggingface/token` 会被自动转发到运行时 | |
 | Colab-yoga（可选） | Windows 托盘 / macOS 菜单栏 GPU 管理台，只管 LLM 服务（不含视频/生图/ComfyUI）：查看状态与 CU、空闲倒计时续时、切换模型、释放运行时。与本技能共用同一台 G4，不装不影响任何核心命令 | `python -X utf8 scripts/colab_cli.py yoga status` |
 | 浏览器驱动（可选） | 仅后备轨道（网页同步、零 OAuth 查账与强杀）需要：Node.js + 已登录 Google 的 Edge，再装 Playwriter 或 `@playwright/cli`，命令见第 6 节 | |
 
@@ -171,6 +171,7 @@ Colab-yoga 起模型用的是本仓库导出的无头首格 `colab_kernel_runner
 | `qwen38-27b-rvn` | `Qwen3.8-27B-RVN-Heretic-BF16` | [`qwen38-27b-rvn-g4.md`](references/qwen38-27b-rvn-g4.md) |
 | `glm53-flash` | `GLM-5.3-Flash-Uncensored-GSQ-RCO-Q4` | [`glm53-flash-g4.md`](references/glm53-flash-g4.md) |
 | `qwen4-35b-a3b` | `Qwen4-35B-A3B-UD-Q8_K_XL` | [`qwen4-35b-a3b-g4.md`](references/qwen4-35b-a3b-g4.md) |
+| `qwen4-35b-unbound` | `Qwen4-35B-A3B-Unbound-v1.4-Q8_0` | [`qwen4-35b-unbound-g4.md`](references/qwen4-35b-unbound-g4.md) |
 
 归档：`qwen38-fn`、`qwen38-fn-nl`、`qwen35-122b`、`nemotron-120b`、`gemma4-31b-ortenzya`。
 
