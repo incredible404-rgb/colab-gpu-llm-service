@@ -5,3 +5,4 @@ __pycache__/
 *.log
 notebooks/private/
 debug-runs/
+user_models.json

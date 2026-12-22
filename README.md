@@ -89,8 +89,9 @@ python -X utf8 scripts/colab_cli.py stop   --all          # 释放全部实例�
 ```
 
 - **模型代号（slug）：** 现役 `qwen38-huihui-v2`（默认）、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
+- **用链接添加模型：** `python -X utf8 scripts/add_model.py inspect <Hugging Face 链接>` 列出每个版本在 G4 上放不放得下、能用多长的上下文，`add <链接> [--choice <id>]` 登记并导出（不选就用推荐的版本），`remove <slug>` 移除。登记在被 git 忽略的 `user_models.json`，之后按 slug 启动，或在 Colab-yoga 里加载；Colab-yoga 的「添加」按钮用的就是它。聊天模板不属于已适配的几族时原样使用，没有四档中文思考。
 - **停止时自动回退：** 若 `colab sessions` 显示存在无名 `[?]` 分配（例如从浏览器标签页启动的会话或孤立的 CLI 会话），`colab_cli.py stop --all`（只有它会这样升级成释放整个账号；`stop <slug>` 停完那一个名字后，只会把连续两次都显示为 `[?]` 的无名分配按 endpoint 逐个释放并核验，绝不动有本地名字的会话，包括 Colab-yoga 的，也不调用 `stop_all`）按成本从低到高依次处理：① 装了 Colab-yoga 时调它的 bridge `stop_all`（按 endpoint 调官方 unassign，不需要浏览器）；② 仍有残留则调后备轨道的 `colab_sync.py --release-all`，通过 `/tun/m/unassign` 强制释放并核验 `0 active / 0.00 CU/h`（需要浏览器驱动）；③ 还不行就打印提示，请到 Colab 网页“代码执行程序 → 管理会话”手动终止。
-- CLI 会话无法读取 Colab Secrets 或挂载 Google Drive；内核直接从锁定的 Hugging Face commit 下载权重，并在本地存在 `HF_TOKEN` 时自动转发；现役 5 个模型都是公开权重，不需要 `HF_TOKEN`。此外 G4 不接受 `--high-mem` 参数，且 `colab exec` 默认 30 秒超时（需显式传 `--timeout`），脚本已内置处理这两项细节。
+- CLI 会话无法读取 Colab Secrets 或挂载 Google Drive；内核直接从锁定的 Hugging Face commit 下载权重，并在本地存在 `HF_TOKEN` 时自动转发；现役模型都是公开权重，不需要 `HF_TOKEN`。此外 G4 不接受 `--high-mem` 参数，且 `colab exec` 默认 30 秒超时（需显式传 `--timeout`），脚本已内置处理这两项细节。
 
 ## 后备轨道：浏览器标签页同步、零 OAuth CU 计费与幽灵会话强杀
 
@@ -206,7 +207,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 | `COLAB_YOGA_DIR` | 可选。指定 Colab-yoga 目录：runners 与 `local_mcp_bridge.json` 写到这里（不存在会创建），`colab_cli.py yoga` 也用它。不设时 runners 写到 `%LOCALAPPDATA%\Colab-yoga`，`colab_cli.py yoga` 依次找 `%LOCALAPPDATA%\Colab-yoga\install.json` 的 `appDir`、`%LOCALAPPDATA%\Programs\Colab-yoga` |
 | `DRIVEFS_DB` | 指定 Drive 客户端元数据库路径 |
 | `PLAYWRITER_ENTRY` | Playwriter 的 `dist/index.js` 路径；默认是全局 npm 前缀下的位置 |
-| `HF_TOKEN` | 可选。转发到运行时的 Hugging Face 令牌；现役 5 个模型都是公开权重，不需要，仅受限或限速的模型才用 |
+| `HF_TOKEN` | 可选。转发到运行时的 Hugging Face 令牌；现役模型都是公开权重，不需要，仅受限或限速的模型才用 |
 | `COLAB_KEEPALIVE_BEAT` | 设为 `exec` 时心跳改回每拍起一次 `colab exec`（默认在守护进程内执行，失败自动回退） |
 | `COLAB_UPDATE_CHECK` | 设为 `0` 关闭更新提示。默认 `colab_cli.py` 每天最多向 GitHub 询问一次最新发布的版本号，有新版本时在 stderr 提示一行（附更新命令）；只提示，不拉取、不改动任何文件 |
 
@@ -316,6 +317,7 @@ python -X utf8 check_local_mcp_bind.py
 |---|---|
 | `SKILL.md` | 面向 Agent 的操作手册（前置条件、首次开机、命令速查、故障排查；CLI 主力轨道 + 浏览器后备轨道） |
 | `scripts/colab_kernel.py` | 统一 G4 内核与分发器（现役 `MODELS`：`qwen38-huihui-v2`、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`），并导出 Colab-yoga 的 `colab_kernel_runners.json` |
+| `scripts/add_model.py` | 用 Hugging Face 链接添加 GGUF 模型：检查放不放得下、登记、导出给 Colab-yoga；登记在本机的 `user_models.json` |
 | `scripts/archived_models.py` | 归档模型声明（`ARCHIVED_MODELS`），共用最新内核，可按 slug 直接启动 |
 | `scripts/colab_cli.py` | 主力轨道：无头 Colab CLI 启动、状态查询与停止（自动回退至 colab_sync），含 `yoga` 子命令 |
 | `scripts/colab_keepalive.py` | 主力轨道：后台分离的 30s 内核心跳 + 60s TFE ping + 45m /slots 闲置守卫 |

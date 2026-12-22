@@ -26,7 +26,7 @@ description: 在 Google Colab 付费 GPU（默认 G4 96GB）上部署并管理 G
 | Python 依赖 | 仅 `requests`，其余为标准库 | `pip install requests` |
 | 官方 Colab CLI | **google-colab-cli 0.8.0**（需 Python ≥ 3.12，`uv tool install` 自动管理，或复用 Colab-yoga 内置 Python），固定此版本：保活机制按它 21–35 分钟回收实例的行为设计 | 见下 |
 | Tailscale | 本机已安装并登录（客户端 ≥ 1.78）；tailnet 里建好 `svc:qwen` Service、`tag:colab` 标签、OAuth 客户端，并在 DNS 设置里开启 **MagicDNS** 与 **HTTPS Certificates** | `tailscale version` |
-| HF 令牌（可选） | 现役 6 个模型都是公开权重，不需要；仅受限/限速模型才用；本机 `HF_TOKEN` 环境变量或 `~/.cache/huggingface/token` 会被自动转发到运行时 | |
+| HF 令牌（可选） | 现役模型都是公开权重，不需要；仅受限/限速模型才用；本机 `HF_TOKEN` 环境变量或 `~/.cache/huggingface/token` 会被自动转发到运行时 | |
 | Colab-yoga（可选） | Windows 托盘 / macOS 菜单栏 GPU 管理台，只管 LLM 服务（不含视频/生图/ComfyUI）：查看状态与 CU、空闲倒计时续时、切换模型、释放运行时。与本技能共用同一台 G4，不装不影响任何核心命令 | `python -X utf8 scripts/colab_cli.py yoga status` |
 | 浏览器驱动（可选） | 仅后备轨道（网页同步、零 OAuth 查账与强杀）需要：Node.js + 已登录 Google 的 Edge，再装 Playwriter 或 `@playwright/cli`，命令见第 6 节 | |
 
@@ -176,6 +176,12 @@ Colab-yoga 起模型用的是本仓库导出的无头首格 `colab_kernel_runner
 归档：`qwen38-fn`、`qwen38-fn-nl`、`qwen35-122b`、`nemotron-120b`、`gemma4-31b-ortenzya`。
 
 内核运行 llama.cpp b12973（CUDA 12.8）和 Tailscale 1.106.3。启动时用 `llama-dist/.cpp-tag` 核对缓存中的 llama.cpp 版本。配置本机 MCP 桥时，额外传入 `--ui-mcp-proxy-allow-private-urls` 以访问桥的回环地址。
+
+### 用链接添加（首选，不改代码）
+
+`python -X utf8 scripts/add_model.py inspect <Hugging Face 链接>` 看哪个版本放得进 G4，`add <链接> [--choice <id>]` 登记并导出 runners，`remove <slug>` 移除；最后一行输出是 JSON（`ok`、`error`）。它自动固定 revision，识别分片、视觉投影、PLE 表和内置 MTP，按显存定上下文长度，采样取自文件或原版的 `generation_config.json`，设了 `magpie_provider` 时顺带更新 Magpie。登记在 `user_models.json`（git 忽略），不生成 notebook。装了 Colab-yoga 时，再用它的 bridge 跑一次 `push_runners`，正在运行的 G4 才认得新模型（界面里的「添加」按钮会自动做）。
+
+需要外置 MTP 草稿、`--n-cpu-moe` 分流、专门调过的模板或要进仓库的模型，走下面的四步法。
 
 ### A. 新增模型四步法（先探测 → 声明 → 单测 → 分发）
 

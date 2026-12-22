@@ -89,8 +89,9 @@ python -X utf8 scripts/colab_cli.py stop   --all          # release all + auto-f
 ```
 
 - **Model slugs:** active `qwen38-huihui-v2` (default), `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`; archived ones such as `qwen38-fn` and `qwen38-fn-nl` start by slug too. `python -X utf8 scripts/colab_kernel.py --list` is the source of truth.
+- **Adding a model from a link:** `python -X utf8 scripts/add_model.py inspect <Hugging Face link>` lists whether the G4 holds each version and with how long a context, `add <link> [--choice <id>]` registers one and exports it (the recommended one by default), `remove <slug>` takes it out. It is kept in `user_models.json`, which git ignores, and then starts by slug or loads from Colab-yoga, whose Add button uses this script. A chat template outside the adapted families is used as it is, without the four Chinese thinking levels.
 - **Automatic fallback on stop:** If `colab sessions` shows an unnamed `[?]` assignment (for example, a session started from a browser tab or an orphaned CLI assignment), `colab_cli.py stop --all` (only that form escalates to releasing the whole account; after stopping one name, `stop <slug>` releases only the assignments that showed as `[?]` in two listings in a row, one endpoint at a time, and verifies; it never touches a session that has a local name, Colab-yoga's included, and never calls `stop_all`) works through these in order of cost: (1) when Colab-yoga is installed, its bridge `stop_all` (official unassign per endpoint, no browser needed); (2) if anything is left, `colab_sync.py --release-all` from the fallback track, which force-releases via `/tun/m/unassign` and verifies `0 active / 0.00 CU/h` (needs a browser driver); (3) otherwise it prints a hint to end the sessions by hand in Colab's web UI (Runtime, Manage sessions).
-- CLI sessions cannot read Colab Secrets or mount Drive; the kernel downloads from pinned Hugging Face revisions and forwards a local `HF_TOKEN` when present. The 5 active models use public weights and need no `HF_TOKEN`. G4 rejects `--high-mem`, and `colab exec` times out after 30 s unless `--timeout` is passed; the script handles both.
+- CLI sessions cannot read Colab Secrets or mount Drive; the kernel downloads from pinned Hugging Face revisions and forwards a local `HF_TOKEN` when present. The active models use public weights and need no `HF_TOKEN`. G4 rejects `--high-mem`, and `colab exec` times out after 30 s unless `--timeout` is passed; the script handles both.
 
 ## Fallback track: Browser-tab sync, zero-OAuth CU metering and ghost-session kill
 
@@ -206,7 +207,7 @@ The `<YOUR_...>` values in the example file are placeholders, not usable values;
 | `COLAB_YOGA_DIR` | Optional. Colab-yoga directory: runners and `local_mcp_bridge.json` are written there (created if missing), and `colab_cli.py yoga` uses it. Unset, runners go to `%LOCALAPPDATA%\Colab-yoga`, and `colab_cli.py yoga` tries the `appDir` in `%LOCALAPPDATA%\Colab-yoga\install.json`, then `%LOCALAPPDATA%\Programs\Colab-yoga` |
 | `DRIVEFS_DB` | Path of the Drive client metadata database |
 | `PLAYWRITER_ENTRY` | Path of Playwriter's `dist/index.js`; default is the global npm prefix |
-| `HF_TOKEN` | Optional. Hugging Face token forwarded to the runtime for gated or rate-limited weights. All 5 active models use public weights |
+| `HF_TOKEN` | Optional. Hugging Face token forwarded to the runtime for gated or rate-limited weights. All active models use public weights |
 | `COLAB_KEEPALIVE_BEAT` | `exec` makes each heartbeat start `colab exec` again (default: run in the daemon, falling back on failure) |
 | `COLAB_UPDATE_CHECK` | Set to `0` to turn the update notice off. By default `colab_cli.py` asks GitHub at most once a day for the version number of the latest release and prints one line on stderr (with the command to update) when there is a newer one; it only tells, nothing is pulled or changed |
 
@@ -316,6 +317,7 @@ python -X utf8 check_local_mcp_bind.py
 |---|---|
 | `SKILL.md` | agent-facing runbook (prerequisites, first boot, cheat sheet, troubleshooting; CLI primary + browser fallback) |
 | `scripts/colab_kernel.py` | unified G4 kernel & distributor (active `MODELS`: `qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`); also exports Colab-yoga's `colab_kernel_runners.json` |
+| `scripts/add_model.py` | adds a GGUF model from a Hugging Face link: checks what fits, registers it, exports it to Colab-yoga; kept in this machine's `user_models.json` |
 | `scripts/archived_models.py` | archived model declarations (`ARCHIVED_MODELS`); they share the latest kernel and start by slug |
 | `scripts/colab_cli.py` | PRIMARY: headless Colab CLI launcher, status & stop (falls back to colab_sync), includes the `yoga` subcommand |
 | `scripts/colab_keepalive.py` | PRIMARY: detached 30s kernel heartbeat + 60s TFE ping + 45m /slots idle guard |
