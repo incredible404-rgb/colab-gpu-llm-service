@@ -28,7 +28,7 @@
 | 显存已用 / 总量 / 剩余 | **92,337 / 97,887 / 4,914 MiB** |
 | 主机内存（已释放显存专用分片副本后） | `total 176 GiB, used 65 GiB, available 111 GiB`（第 2 片常驻 `/dev/shm`，第 1/4 片、mmproj、MTP 内存盘副本已删） |
 | 冷启动耗时（CLI，含下载） | **233.5 s**（并发下载 107.13 GiB 用 212.8 s，均速 515 MB/s；内存盘 61.1 GiB、本地盘 46.0 GiB） |
-| `/props` 门禁 | `reasoning_effort_levels: ['low', 'medium', 'high', 'xhigh']`，`n_ctx: 262144` |
+| `/props` 门禁 | `reasoning_effort_levels: ['low', 'medium', 'high', 'xhigh']`，`n_ctx: 500000` |
 | 长文生成试写（3,159 prompt tokens → 2,996 output tokens，`high` 思考档） | 预填 **3,446.1 tok/s**（0.92 s）｜解码 **104.4 tok/s**（28.67 s）｜MTP 草稿接受 **1,635 / 2,909（56.2%）** |
 
 ## 分片大小与 SHA-256
