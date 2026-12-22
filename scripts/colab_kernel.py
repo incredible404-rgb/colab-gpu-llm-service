@@ -50,7 +50,7 @@ from webui_console import console_code
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CPP_TAG = 'b12973'  # the llama.cpp release every notebook and runner installs
-CONTEXT_TOKENS = 262144
+CONTEXT_TOKENS = 500_000
 TEMPLATE_WITHIN = 32 * 1024 * 1024  # how far into the first GGUF file the notebook looks for the chat template
 # Models a user added with scripts/add_model.py: same schema as MODELS, kept out of git. They are exported to
 # Colab-yoga and start by slug like any other; notebooks and docs list only MODELS.
@@ -2219,7 +2219,7 @@ def sync_magpie_models(provider: str):
             _run_magpie(launcher, 'model', sub, f'{provider}/{arch}', '--reset', capture_output=True, check=False)
     _run_magpie(launcher, 'provider', 'models', provider, *keep, check=True)
     for alias in aliases:
-        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', '262144', '--output', '65536',
+        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(CONTEXT_TOKENS), '--output', '65536',
                     '--vision', 'on', '--reasoning', 'low,medium,high,xhigh', check=True)
 
 
