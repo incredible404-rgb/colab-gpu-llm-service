@@ -19,7 +19,7 @@
 
 ## 运行与模板补丁
 
-- 无 PLE 表，`ram_reserve_gib = 30`，全层 `CUDA0`，单槽 `262144` 上下文，`Q8_0` KV 缓存，最大输出 `65536`。
+- 无 PLE 表，`ram_reserve_gib = 30`，全层 `CUDA0`，单槽 `500000` 上下文，`Q8_0` KV 缓存，最大输出 `65536`。
 - 采样按 Gemma 4 模型卡：`--temp 1.0 --top-p 0.95 --top-k 64 --min-p 0.0`，不加惩罚项与 DRY。
 - 模板补丁：将 Google Gemma 4 Canonical Chat Template 里的 `enable_thinking | default(false)` 改为 `default(true)`，并在 `<|think|>\n` 后注入四档中文引导（`low`「越短越好」、`medium`「简短些」、`high`「用中文思考。」、`xhigh`「尽量深入」；默认 `high`）。
 - MTP 投机解码：`--spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-p-min 0.50`。
