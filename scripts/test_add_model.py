@@ -264,7 +264,86 @@ class AddTests(AddModelCase):
         self.assertTrue(self.run_cli('add', 'org/M-GGUF', '--choice', 'M-8B-Instruct-Q4_K_M')[1]['ok'])
         self.assertEqual(self.run_cli('remove', out['slug'])[1]['name'], 'M-8B-Instruct (Q8_0)')
         self.assertEqual(list(json.loads(self.runners.read_text(encoding='utf-8'))), [*ck.MODELS, 'm-8b-instruct-q4-k-m'])
-        self.assertFalse(self.run_cli('remove', next(iter(ck.MODELS)))[1]['ok'], 'only added models can be removed')
+
+    def test_one_of_the_projects_own_is_removed_and_put_back(self):
+        slug, spec = next(iter(ck.MODELS.items()))
+        self.assertEqual(self.run_cli('list')[1], {'ok': True, 'removed': []})
+        self.assertEqual(self.run_cli('remove', slug)[1]['name'], spec['display']['name'])
+        self.assertEqual(list(json.loads(self.runners.read_text(encoding='utf-8'))), [s for s in ck.MODELS if s != slug])
+        self.assertEqual(self.run_cli('list')[1]['removed'], [{'slug': slug, 'name': spec['display']['name']}])
+        self.assertFalse(self.run_cli('remove', slug)[1]['ok'], 'it is gone already')
+        self.assertIn(slug, ck.ALL_MODELS, 'it still starts by slug')
+        self.assertEqual(self.run_cli('restore', slug)[1]['alias'], spec['alias'])
+        self.assertEqual(list(json.loads(self.runners.read_text(encoding='utf-8'))), list(ck.MODELS), 'in its old place')
+        self.assertFalse(self.run_cli('restore', slug)[1]['ok'])
+
+    def test_a_link_to_a_removed_one_puts_it_back(self):
+        self.hub(self.FILES)
+        file = {'role': 'model', 'repo': 'org/M-GGUF', 'rev': SHA, 'path': 'M-8B-Instruct-Q8_0.gguf', 'size': 9 * 10 ** 9}
+        with mock.patch.dict(ck.MODELS, {'own': {**next(iter(ck.MODELS.values())), 'slug': 'own', 'files': [file]}}):
+            self.assertIn('已经有它了', self.run_cli('add', 'org/M-GGUF')[1]['error'])
+            self.assertTrue(self.run_cli('remove', 'own')[1]['ok'])
+            self.assertEqual(self.run_cli('add', 'org/M-GGUF')[1]['slug'], 'own')
+            self.assertEqual((ck.load_removed_models(), ck.load_user_models()), ([], {}))
+
+    def test_a_removal_that_cannot_be_exported_has_not_happened(self):
+        with mock.patch.object(ck, 'export_yoga_runners', return_value=False):
+            self.assertFalse(self.run_cli('remove', next(iter(ck.MODELS)))[1]['ok'])
+        self.assertEqual(ck.load_removed_models(), [])
+
+    def test_the_original_model_is_found_and_exported(self):
+        hub = self.hub(self.FILES, card={'base_model': 'org/M-8B-Uncensored'})
+        hub.json = {'/api/models/org/M-8B-Uncensored': {'id': 'org/M-8B-Uncensored', 'cardData': {'base_model': ['lab/M-8B-it']}},
+                    '/api/models/lab/M-8B-it': {'id': 'Lab/M-8B-it', 'cardData': {'base_model': ['Lab/M-8B']}},
+                    '/api/models/Lab/M-8B': {'id': 'Lab/M-8B', 'cardData': None}}
+        slug = self.run_cli('add', 'org/M-GGUF')[1]['slug']
+        runners = json.loads(self.runners.read_text(encoding='utf-8'))
+        self.assertEqual(runners[slug]['base'], 'Lab/M-8B')
+        self.assertTrue(all(runners[s]['base'] == ck.MODELS[s]['base'] for s in ck.MODELS))
+        self.assertNotIn('Lab/M-8B', runners[slug]['code'])
+
+    def test_the_original_where_the_cards_do_not_settle_it(self):
+        known, cards = ['Lab/M-8B', 'Lab/M-8B-Pro'], {}
+
+        def get(url, timeout=20):
+            repo = url.split('/api/models/')[1]
+            if repo not in cards:
+                raise urllib.error.URLError('offline')
+            return {'id': repo, 'cardData': {'base_model': cards[repo]}}
+        with mock.patch.object(am, '_get_json', side_effect=get):
+            cards.update({'a/x': 'c/z', 'b/y': 'c/z', 'c/z': None, 'd/w': None, 'l/1': 'l/2', 'l/2': 'l/1'})
+            self.assertEqual(am.base_of('o/merge', {'base_model': ['a/x', 'b/y']}, {}), 'c/z')
+            self.assertEqual(am.base_of('o/merge', {'base_model': ['a/x', 'd/w']}, {}), 'o/merge', 'two originals')
+            self.assertIn(am.base_of('o/loop', {'base_model': 'l/1'}, {}), ('l/1', 'l/2'))
+            self.assertEqual(am.base_of('o/q', {}, {'general.base_model.0.repo_url': 'https://huggingface.co/a/x'}), 'c/z')
+            self.assertEqual(am.base_of('o/M-8B-Pro-Heretic-GGUF', {}, {}, known), 'Lab/M-8B-Pro', 'the longest name')
+            self.assertEqual(am.base_of('o/M-8Bx-GGUF', {'base_model': '../../x'}, {}, known), '')
+            self.assertEqual(am.base_of('o/M-8B-it-GGUF', {'base_model': 'gone/M-8B-it'}, {}, known), 'Lab/M-8B', 'cut off')
+            self.assertIsNone(am.base_of('o/N-GGUF', {'base_model': 'gone/N'}, {}, known), 'to be asked again')
+        with mock.patch.object(am, '_get_json', side_effect=urllib.error.HTTPError('u', 404, 'gone', None, None)):
+            self.assertEqual(am.base_of('o/N-GGUF', {'base_model': 'gone/N'}, {}, known), 'gone/N', 'deleted: as far as it goes')
+
+    def test_a_missing_original_is_filled_in_with_the_next_model(self):
+        hub = self.hub(self.FILES)
+        slug = self.run_cli('add', 'org/M-GGUF')[1]['slug']
+        old = ck.load_user_models()
+        del old[slug]['base']  # as an older version wrote it
+        am.save(ck.USER_MODELS_FILE, old)
+        hub.json = {'/api/models/org/M-GGUF': {'cardData': {'base_model': 'Lab/M-8B'}}, '/api/models/Lab/M-8B': {'id': 'Lab/M-8B'}}
+        self.assertTrue(self.run_cli('add', 'org/M-GGUF', '--choice', 'M-8B-Instruct-Q4_K_M')[1]['ok'])
+        self.assertEqual(ck.load_user_models()[slug]['base'], 'Lab/M-8B')
+
+    def test_every_one_of_the_projects_own_comes_back_to_magpie(self):
+        ran = []
+        with mock.patch.object(am, 'load_config', return_value=({**CFG, 'magpie_provider': 'colab'}, False, self.dir, {})), \
+                mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
+                mock.patch.object(ck, 'export_yoga_runners', return_value=True), \
+                mock.patch.object(ck, '_run_magpie', side_effect=lambda launcher, *a, **kw: ran.append(a)):
+            for slug, spec in ck.MODELS.items():
+                self.assertEqual(self.run_cli('remove', slug)[1]['magpie'], 'done')
+                self.assertEqual(self.run_cli('restore', slug)[1]['magpie'], 'done')
+                self.assertEqual(ran[-2], ('provider', 'models', 'colab', '+' + spec['alias']))
+                self.assertIn('--reasoning', ran[-1])
 
     def test_the_same_file_name_from_someone_else_is_another_model(self):
         self.hub(self.FILES)

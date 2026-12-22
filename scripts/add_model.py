@@ -1,13 +1,16 @@
-"""Add a GGUF model from a Hugging Face link, without editing any code.
+"""This machine's model list: add a GGUF model from a Hugging Face link, remove one, put one back.
 
   python -X utf8 scripts/add_model.py inspect <link>                 what the repository offers and what fits the GPU
   python -X utf8 scripts/add_model.py add <link> [--choice <id>]     register one of them and export the runners
-  python -X utf8 scripts/add_model.py remove <slug>                  take an added model out again
+  python -X utf8 scripts/add_model.py remove <slug>                  take a model off the list
+  python -X utf8 scripts/add_model.py restore <slug>                 put back one that came with this project
+  python -X utf8 scripts/add_model.py list                           the removed ones that can be put back
 
 <link> is a repository or file page on huggingface.co, or org/name. The last line on stdout is one JSON object
 ({"ok": true, ...} or {"ok": false, "error": "..."}); Colab-yoga reads that line. It never holds a key.
 
-Added models live in user_models.json next to .secrets.json (not in git), in the schema of colab_kernel.MODELS.
+Added models live in user_models.json next to .secrets.json (not in git), in the schema of colab_kernel.MODELS,
+and are forgotten when removed. One of MODELS itself is only noted in removed_models.json, next to it.
 Nothing here starts or needs a GPU. What a repository says about itself is a stranger's data: names and paths are
 checked against a narrow pattern before they reach a file or the generated notebook.
 """
@@ -326,6 +329,70 @@ def _number(value) -> str | None:
     return ('%.3f' % value).rstrip('0').rstrip('.')
 
 
+def _parents(card: dict) -> list[str]:
+    """The repositories a model card says the model was made from."""
+    named = card.get('base_model')
+    named = named if isinstance(named, list) else [named]
+    return list(dict.fromkeys(p for p in named if isinstance(p, str) and _REPO.fullmatch(p)))
+
+
+def base_of(repo: str, card: dict, kv: dict, known=()) -> str | None:
+    """The original model behind a repository: the end of the "made from" chain of the model cards. A merge of
+    different originals is an original of its own. Where no card says, what the file says counts, then a `known`
+    original whose name is in this one's; '' when nothing tells, None when the network failed before the end."""
+    left, cut = 12, False  # requests
+
+    def root(name: str, parents: list[str], seen: tuple) -> str:
+        nonlocal left, cut
+        ends = {}
+        for parent in parents:
+            if parent.lower() in seen:
+                continue
+            data = {}
+            if left > 0 and not cut:
+                left -= 1
+                try:
+                    data = _get_json(f'{HUB}/api/models/{parent}', 10)
+                except urllib.error.HTTPError as err:
+                    cut = err.code not in (401, 403, 404)  # deleted or private: the chain ends here for good
+                except (OSError, ValueError):
+                    cut = True
+            data = data if isinstance(data, dict) else {}
+            # A renamed repository answers under its new name.
+            true = data['id'] if isinstance(data.get('id'), str) and _REPO.fullmatch(data['id']) else parent
+            its = data.get('cardData')
+            end = root(true, _parents(its if isinstance(its, dict) else {}), (*seen, parent.lower(), true.lower()))
+            ends[end.lower()] = end
+        return next(iter(ends.values())) if len(ends) == 1 else name
+
+    def by_name() -> str:
+        def words(text):  # whole ones: "M-35B" is not in "M-350B"
+            return '-' + re.sub(r'[^a-z0-9.]+', '-', text.lower()).strip('-') + '-'
+        hits = [b for b in known if words(b.split('/')[-1]) in words(repo.split('/')[-1])]
+        return max(hits, key=len, default='')
+
+    parents = _parents(card)
+    if not parents:
+        found = re.fullmatch(r'https://huggingface\.co/([^/?#]+/[^/?#]+)/?', str(kv.get('general.base_model.0.repo_url') or ''))
+        parents = _parents({'base_model': found.group(1)}) if found else []
+    if not parents:
+        return by_name()
+    end = root(repo, parents, (repo.lower(),))
+    return (by_name() or None) if cut else end
+
+
+def fill_bases(models: dict) -> dict:
+    """The added models, those without a base (from an older version, or added while the network failed) with one."""
+    out = {}
+    for slug, spec in models.items():
+        if spec.get('base') is None:
+            repo = spec['files'][0]['repo']
+            with contextlib.suppress(OSError, ValueError):
+                spec = {**spec, 'base': base_of(repo, _get_json(f'{HUB}/api/models/{repo}', 10).get('cardData') or {}, {})}
+        out[slug] = spec
+    return out
+
+
 def sampling(kv: dict, repo: str, rev: str, card: dict) -> dict:
     """temp, top_p, top_k and min_p: the file's own, else generation_config.json here or at the base model,
     else llama.cpp's defaults."""
@@ -402,8 +469,10 @@ def make_entry(found: dict, choice: dict) -> dict:
     if projector:
         files.append(entry('mmproj', projector, 2))
     key = 'user_' + slug.replace('-', '_') + '_drive_id'
+    originals = dict.fromkeys(spec['base'] for spec in listed.values() if spec.get('base'))
     return {
         'slug': slug,
+        'base': base_of(repo, found['card'], kv, originals),
         'display': {'name': shown, 'tags': [t for t in (label, quant, '视觉' if projector else '', '内置 MTP' if mtp else '') if t],
                     'note': '' if context >= CONTEXTS[0] else f'上下文 {context // 1024}K'},
         'notebook': f'{slug}-g4-colab.ipynb', 'drive_key': key, 'env_key': key.upper(), 'placeholder': f'<YOUR_{key.upper()}>',
@@ -421,23 +490,22 @@ def make_entry(found: dict, choice: dict) -> dict:
 
 # ─── The registry ────────────────────────────────────────────────────────────
 
-def save(models: dict) -> None:
-    path = ck.USER_MODELS_FILE
+def save(path: Path, data: dict | list) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     draft = path.with_suffix('.tmp')
-    draft.write_text(json.dumps(models, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
+    draft.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n', encoding='utf-8', newline='\n')
     os.replace(draft, path)
 
 
-def change(models: dict, before: dict) -> None:
-    """Store the added models and export the runners; when the export fails, neither has happened."""
-    save(models)
+def change(path: Path, data: dict | list, before: dict | list) -> None:
+    """Store one of the two registry files and export the runners; when the export fails, neither has happened."""
+    save(path, data)
     try:
         with contextlib.redirect_stdout(sys.stderr):
             if not ck.export_yoga_runners(load_config([])[0]):
                 raise AddError('没能写出模型清单：.secrets.json 的必填四项没填全，或没找到 Colab-yoga 的数据目录。')
     except BaseException:
-        save(before)
+        save(path, before)
         raise
 
 
@@ -449,13 +517,14 @@ def tell_magpie(alias: str, spec: dict | None = None) -> str:
     if not launcher:
         return 'off'
     calls = [('provider', 'models', provider, ('+' if spec else '-') + alias)]
+    context = (spec or {}).get('context') or ck.CONTEXT_TOKENS
     if not spec:
         calls.append(('model', 'spec', f'{provider}/{alias}', '--reset'))
     else:
-        levels = () if spec['template_family'] == 'generic' else ('--reasoning', 'low,medium,high,xhigh')
+        levels = () if spec.get('template_family') == 'generic' else ('--reasoning', 'low,medium,high,xhigh')
         vision = 'on' if any(f['role'] == 'mmproj' for f in spec['files']) else 'off'
-        calls.append(('model', 'spec', f'{provider}/{alias}', '--context', str(spec['context']),
-                      '--output', str(min(65_536, spec['context'] // 2)), '--vision', vision, *levels))
+        calls.append(('model', 'spec', f'{provider}/{alias}', '--context', str(context),
+                      '--output', str(min(65_536, context // 2)), '--vision', vision, *levels))
     try:
         for call in calls:
             ck._run_magpie(launcher, *call, capture_output=True, check=True, timeout=45)
@@ -480,19 +549,49 @@ def cmd_add(link: str, choice_id: str = '') -> dict:
     choice = next((c for c in found['choices'] if c['id'] == (choice_id or found['recommended'])), None)
     if choice is None:
         raise AddError('这个仓库里没有这个版本了，重新检查一次。' if choice_id else '这个仓库里没有一个版本放得进 G4。')
-    spec, before = make_entry(found, choice), ck.load_user_models()
-    change({**before, spec['slug']: spec}, before)
+    try:
+        spec = make_entry(found, choice)
+    except AddError as err:
+        if err.extra.get('slug') in ck.load_removed_models():
+            return cmd_restore(err.extra['slug'])
+        raise
+    before = ck.load_user_models()
+    change(ck.USER_MODELS_FILE, {**fill_bases(before), spec['slug']: spec}, before)
     return {'slug': spec['slug'], 'name': spec['display']['name'], 'alias': spec['alias'], 'context': spec['context'],
             'thinking': spec['template_family'] != 'generic', 'magpie': tell_magpie(spec['alias'], spec)}
 
 
 def cmd_remove(slug: str) -> dict:
-    before = ck.load_user_models()
-    if slug not in before:
-        raise AddError('清单里没有这个自己添加的模型。')
-    spec = before[slug]
-    change({k: v for k, v in before.items() if k != slug}, before)
-    return {'slug': slug, 'name': spec.get('display', {}).get('name') or spec['alias'], 'magpie': tell_magpie(spec['alias'])}
+    spec, added = ck.listed_models().get(slug), ck.load_user_models()
+    if spec is None:
+        raise AddError('清单里没有这个模型。')
+    if slug in added:
+        change(ck.USER_MODELS_FILE, {k: v for k, v in added.items() if k != slug}, added)
+    else:
+        removed = ck.load_removed_models()
+        change(_removed_file(), [*removed, slug], removed)
+    return {**_named(slug, spec), 'magpie': tell_magpie(spec['alias'])}
+
+
+def cmd_restore(slug: str) -> dict:
+    removed = ck.load_removed_models()
+    if slug not in removed:
+        raise AddError('已移除的模型里没有它。')
+    change(_removed_file(), [s for s in removed if s != slug], removed)
+    spec = ck.MODELS[slug]
+    return {**_named(slug, spec), 'alias': spec['alias'], 'magpie': tell_magpie(spec['alias'], spec)}
+
+
+def cmd_list() -> dict:
+    return {'removed': [_named(slug, ck.MODELS[slug]) for slug in ck.load_removed_models()]}
+
+
+def _removed_file() -> Path:
+    return ck.USER_MODELS_FILE.with_name(ck.REMOVED_MODELS_NAME)
+
+
+def _named(slug: str, spec: dict) -> dict:
+    return {'slug': slug, 'name': spec.get('display', {}).get('name') or spec['alias']}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -504,10 +603,13 @@ def main(argv: list[str] | None = None) -> int:
     p_add.add_argument('link')
     p_add.add_argument('--choice', default='')
     sub.add_parser('remove').add_argument('slug')
+    sub.add_parser('restore').add_argument('slug')
+    sub.add_parser('list')
     args = parser.parse_args(argv)
     try:
-        out = {'ok': True, **(cmd_inspect(args.link) if args.cmd == 'inspect' else
-                              cmd_add(args.link, args.choice) if args.cmd == 'add' else cmd_remove(args.slug))}
+        run = {'inspect': lambda: cmd_inspect(args.link), 'add': lambda: cmd_add(args.link, args.choice),
+               'remove': lambda: cmd_remove(args.slug), 'restore': lambda: cmd_restore(args.slug), 'list': cmd_list}
+        out = {'ok': True, **run[args.cmd]()}
     except AddError as err:
         out = {'ok': False, 'error': str(err), **err.extra}
     except SystemExit as err:  # .secrets.json or user_models.json that cannot be read

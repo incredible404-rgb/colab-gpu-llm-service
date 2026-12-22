@@ -6,3 +6,4 @@ __pycache__/
 notebooks/private/
 debug-runs/
 user_models.json
+removed_models.json
