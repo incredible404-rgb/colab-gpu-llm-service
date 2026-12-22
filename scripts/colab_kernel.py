@@ -55,6 +55,7 @@ TEMPLATE_WITHIN = 32 * 1024 * 1024  # how far into the first GGUF file the noteb
 # Models a user added with scripts/add_model.py: same schema as MODELS, kept out of git. They are exported to
 # Colab-yoga and start by slug like any other; notebooks and docs list only MODELS.
 USER_MODELS_FILE = Path(os.environ.get('COLAB_USER_MODELS') or ROOT_DIR / 'user_models.json')
+REMOVED_MODELS_NAME = 'removed_models.json'  # beside it: the slugs of MODELS taken off this machine's list
 
 
 def _probe_my_drive_notebooks() -> Path | None:
@@ -120,6 +121,8 @@ _HUIHUI_SHARDS = [
 MODELS: dict[str, dict] = {
     'qwen38-huihui-v2': {
         'slug': 'qwen38-huihui-v2',
+        # The original model it is made from, as Hugging Face names it: Colab-yoga lists versions of one together.
+        'base': 'Qwen/Qwen3.8-Flash-Next',
         # Shown by Colab-yoga's model list (exported with the runners).
         'display': {'name': 'Qwen3.8-Flash-Next (Huihui v2)', 'tags': ['125B-A6B MoE', 'UD-Q4_K_XL', '视觉', 'MTP'], 'note': '默认主力 · 104 tok/s'},
         'notebook': 'qwen3.8-flash-next-huihui-v2-g4-colab.ipynb',
@@ -179,6 +182,7 @@ MODELS: dict[str, dict] = {
     },
     'gemma4-31b': {
         'slug': 'gemma4-31b',
+        'base': 'google/gemma-4-31B',
         # Shown by Colab-yoga's model list (exported with the runners).
         'display': {'name': 'Gemma-4-31B (ARA Heretic Q8_0)', 'tags': ['31B 稠密', 'Q8_0', '视觉', 'MTP'], 'note': '约 1/3 显存，加载最快'},
         'notebook': 'gemma4-31b-g4-colab.ipynb',
@@ -235,6 +239,7 @@ MODELS: dict[str, dict] = {
     },
     'qwen38-27b-rvn': {
         'slug': 'qwen38-27b-rvn',
+        'base': 'Qwen/Qwen3.8-27B',
         # Shown by Colab-yoga's model list (exported with the runners).
         'display': {'name': 'Qwen3.8-27B (RVN Heretic BF16)', 'tags': ['27B 稠密', 'BF16', '视觉', 'MTP'], 'note': '原精度双重 ARA 破限'},
         'notebook': 'qwen3.8-27b-rvn-g4-colab.ipynb',
@@ -291,6 +296,7 @@ MODELS: dict[str, dict] = {
     },
     'glm53-flash': {
         'slug': 'glm53-flash',
+        'base': 'zai-org/GLM-5.3-Flash',
         # Shown by Colab-yoga's model list (exported with the runners).
         'display': {'name': 'GLM-5.3-Flash (320B-A18B)', 'tags': ['320B-A18B MoE', 'GSQ-RCO-Q4', '视觉', '部分专家放内存'], 'note': '最大的一个'},
         'notebook': 'glm5.3-flash-abliterated-g4-colab.ipynb',
@@ -342,6 +348,7 @@ MODELS: dict[str, dict] = {
     },
     'qwen4-35b-a3b': {
         'slug': 'qwen4-35b-a3b',
+        'base': 'Qwen/Qwen4-35B-A3B',
         'display': {'name': 'Qwen4-35B-A3B (UD-Q8_K_XL)', 'tags': ['35B-A3B MoE', 'UD-Q8_K_XL', '视觉', '内置 MTP'], 'note': '原生 1M 上下文 · 8-bit 满血'},
         'notebook': 'qwen4-35b-a3b-g4-colab.ipynb',
         'drive_key': 'qwen4_35b_drive_id',
@@ -399,6 +406,7 @@ MODELS: dict[str, dict] = {
     },
     'qwen4-35b-unbound': {
         'slug': 'qwen4-35b-unbound',
+        'base': 'Qwen/Qwen4-35B-A3B',
         'display': {'name': 'Qwen4-35B-A3B Unbound v1.4 (Q8_0)', 'tags': ['35B-A3B MoE', 'Q8_0', '视觉', '内置 MTP'], 'note': '无审查微调 · 8-bit'},
         'notebook': 'qwen4-35b-unbound-g4-colab.ipynb',
         'drive_key': 'qwen4_35b_unbound_drive_id',
@@ -472,6 +480,26 @@ def load_user_models(path: Path | None = None) -> dict[str, dict]:
     return {slug: spec for slug, spec in data.items() if slug not in MODELS}
 
 
+def load_removed_models() -> list[str]:
+    """The slugs of MODELS the user took off the list. They are not exported; they still start by slug."""
+    path = USER_MODELS_FILE.with_name(REMOVED_MODELS_NAME)
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as err:
+        raise SystemExit(f'{path.name} cannot be read ({err}); fix or remove it')
+    if not isinstance(data, list) or not all(isinstance(slug, str) for slug in data):
+        raise SystemExit(f'{path.name} must be a list of model slugs; fix or remove it')
+    return [slug for slug in data if slug in MODELS]
+
+
+def listed_models() -> dict[str, dict]:
+    """What this machine lists: MODELS without the removed ones, then the user's own."""
+    removed = load_removed_models()
+    return {**{slug: spec for slug, spec in MODELS.items() if slug not in removed}, **load_user_models()}
+
+
 USER_MODELS: dict[str, dict] = load_user_models()
 ALL_MODELS: dict[str, dict] = {**ARCHIVED_MODELS, **USER_MODELS, **MODELS}
 
@@ -525,7 +553,7 @@ def lookup_model_provenance(identifier: str = '', gguf_path: str = '') -> dict |
 
 # effort_prompts 四档文本必须两两不同：llama.cpp 靠渲染差异探测 reasoning_effort_levels，/props 门禁要求报齐四档。
 # 只在生成端用、不写进首格 SPEC 的登记项。
-_GEN_ONLY_KEYS = ('notebook', 'drive_key', 'env_key', 'placeholder', 'title', 'banner', 'display')
+_GEN_ONLY_KEYS = ('notebook', 'drive_key', 'env_key', 'placeholder', 'title', 'banner', 'display', 'base')
 
 
 def resolve_webui_system_prompt(config: dict) -> str:
@@ -2166,7 +2194,7 @@ def _run_magpie(launcher: tuple[str, ...], *args: str, **kw) -> subprocess.Compl
 
 
 def sync_magpie_models(provider: str):
-    """Make the Magpie provider `provider` list the active MODELS (archived ones removed and reset)."""
+    """Make the Magpie provider `provider` list the active MODELS (archived and removed ones taken off and reset)."""
     # `magpie provider models <id> <ids…>` 是整体替换：先读现有模型（model list + model specs）再取并集，
     # 同时剔除并 reset 已移入 ARCHIVED_MODELS 的归档模型，确保 Magpie 不残留归档僵尸条目。
     if not provider:
@@ -2181,8 +2209,10 @@ def sync_magpie_models(provider: str):
     specs = _run_magpie(launcher, 'model', 'specs', capture_output=True, text=True, encoding='utf-8', check=True).stdout
     existing = [tok.split('/', 1)[1] for tok in (listed + '\n' + specs).split()
                 if tok.startswith(provider + '/') and not tok.endswith('/*')]
-    aliases = [m['alias'] for m in MODELS.values()]
-    archived_aliases = {m['alias'] for s, m in ARCHIVED_MODELS.items() if s not in MODELS} - set(aliases)
+    removed = load_removed_models()
+    aliases = [m['alias'] for s, m in MODELS.items() if s not in removed]
+    archived_aliases = ({m['alias'] for s, m in ARCHIVED_MODELS.items() if s not in MODELS}
+                        | {MODELS[s]['alias'] for s in removed}) - set(aliases)
     keep = [a for a in dict.fromkeys(existing + aliases) if a not in archived_aliases]
     for arch in sorted(archived_aliases & set(existing)):
         for sub in ('spec', 'efforts', 'wire', 'name'):
@@ -2291,7 +2321,7 @@ def yoga_legacy_runner_copies(primary: Path) -> list[Path]:
 
 
 def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
-    """Export headless cell-1 runner scripts for all active MODELS and the user's own to Colab-yoga's install directory.
+    """Export headless cell-1 runner scripts for every listed model (listed_models) to Colab-yoga's install directory.
 
     The default target (yoga_runners_path) is created on demand when COLAB_YOGA_DIR or LOCALAPPDATA is set;
     an explicit out_path, or a default without either variable, is skipped with a hint when its directory
@@ -2321,7 +2351,7 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
         dst.parent.mkdir(parents=True, exist_ok=True)
     marker ='就绪横幅 + WebUI 标签页 + 停机按钮'
     runners = {}
-    for slug, spec in {**MODELS, **load_user_models()}.items():
+    for slug, spec in listed_models().items():
         nb = build_notebook_dict(spec, config, with_switch=False)
         cell = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
         cut = cell.find(marker)
@@ -2332,6 +2362,7 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
             'alias': spec['alias'],
             'title': spec['title'],
             **spec.get('display', {}),
+            **({'base': spec['base']} if spec.get('base') else {}),
             'root_dir': spec['root_dir'],
             'min_vram_mib': spec['min_vram_mib'],
             **({} if slug in MODELS else {'added': True}),
@@ -2392,6 +2423,8 @@ def main():
         print('Active MODELS:', ', '.join(f"{k} ({v['alias']})" for k, v in MODELS.items()))
         if USER_MODELS:
             print('Added (user_models.json):', ', '.join(f"{k} ({v['alias']})" for k, v in USER_MODELS.items()))
+        if load_removed_models():
+            print('Removed (removed_models.json):', ', '.join(load_removed_models()))
         print('Archived ARCHIVED_MODELS:', ', '.join(f"{k} ({v['alias']})" for k, v in ARCHIVED_MODELS.items()))
         return
     named = positional_args(args)
