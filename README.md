@@ -88,7 +88,7 @@ python -X utf8 scripts/colab_cli.py status                # 查看余额、燃�
 python -X utf8 scripts/colab_cli.py stop   --all          # 释放全部实例；若残留无名会话则自动回退调用 colab_sync --release-all
 ```
 
-- **模型代号（slug）：** 现役 `qwen38-huihui-v2`（默认）、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
+- **模型代号（slug）：** 现役 `qwen38-huihui-v2`（默认）、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
 - **停止时自动回退：** 若 `colab sessions` 显示存在无名 `[?]` 分配（例如从浏览器标签页启动的会话或孤立的 CLI 会话），`colab_cli.py stop --all`（只有它会这样升级成释放整个账号；`stop <slug>` 停完那一个名字后，只会把连续两次都显示为 `[?]` 的无名分配按 endpoint 逐个释放并核验，绝不动有本地名字的会话，包括 Colab-yoga 的，也不调用 `stop_all`）按成本从低到高依次处理：① 装了 Colab-yoga 时调它的 bridge `stop_all`（按 endpoint 调官方 unassign，不需要浏览器）；② 仍有残留则调后备轨道的 `colab_sync.py --release-all`，通过 `/tun/m/unassign` 强制释放并核验 `0 active / 0.00 CU/h`（需要浏览器驱动）；③ 还不行就打印提示，请到 Colab 网页“代码执行程序 → 管理会话”手动终止。
 - CLI 会话无法读取 Colab Secrets 或挂载 Google Drive；内核直接从锁定的 Hugging Face commit 下载权重，并在本地存在 `HF_TOKEN` 时自动转发；现役 5 个模型都是公开权重，不需要 `HF_TOKEN`。此外 G4 不接受 `--high-mem` 参数，且 `colab exec` 默认 30 秒超时（需显式传 `--timeout`），脚本已内置处理这两项细节。
 
@@ -315,11 +315,11 @@ python -X utf8 check_local_mcp_bind.py
 | 路径 | 作用 |
 |---|---|
 | `SKILL.md` | 面向 Agent 的操作手册（前置条件、首次开机、命令速查、故障排查；CLI 主力轨道 + 浏览器后备轨道） |
-| `scripts/colab_kernel.py` | 统一 G4 内核与分发器（现役 `MODELS`：`qwen38-huihui-v2`、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`），并导出 Colab-yoga 的 `colab_kernel_runners.json` |
+| `scripts/colab_kernel.py` | 统一 G4 内核与分发器（现役 `MODELS`：`qwen38-huihui-v2`、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`），并导出 Colab-yoga 的 `colab_kernel_runners.json` |
 | `scripts/archived_models.py` | 归档模型声明（`ARCHIVED_MODELS`），共用最新内核，可按 slug 直接启动 |
 | `scripts/colab_cli.py` | 主力轨道：无头 Colab CLI 启动、状态查询与停止（自动回退至 colab_sync），含 `yoga` 子命令 |
 | `scripts/colab_keepalive.py` | 主力轨道：后台分离的 30s 内核心跳 + 60s TFE ping + 45m /slots 闲置守卫 |
-| `scripts/make_g4_huihui_v2_notebook.py`、`make_31b_gemma4_notebook.py`、`make_27b_rvn_notebook.py`、`make_glm53_flash_notebook.py`、`make_qwen4_35b_notebook.py` | 各现役模型的 Notebook 生成入口 |
+| `scripts/make_g4_huihui_v2_notebook.py`、`make_31b_gemma4_notebook.py`、`make_27b_rvn_notebook.py`、`make_glm53_flash_notebook.py`、`make_qwen4_35b_notebook.py`、`make_qwen4_35b_unbound_notebook.py` | 各现役模型的 Notebook 生成入口 |
 | `scripts/make_g4_fn_notebook.py`、`make_g4_fn_nl_notebook.py` | 归档模型 `qwen38-fn` / `qwen38-fn-nl` 的生成入口 |
 | `scripts/bench_ab.py` | 对在跑的服务做 A/B 基准（decode / recall / tools / compare） |
 | `scripts/colab_sync.py` | 后备轨道：Colab 网页推送与单元格执行（BrowserMCP→Playwriter→PW）及 /tun/m 释放 |

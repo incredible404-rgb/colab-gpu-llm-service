@@ -1,6 +1,6 @@
 """Colab G4 kernel & notebook generator for Qwen3.8-Flash-Next (Huihui v2), Gemma-4-31B ARA Heretic, Qwen3.8-27B RVN BF16, GLM-5.3-Flash GSQ-RCO-Q4 & Qwen4-35B-A3B.
 
-Single source of truth for the active llama.cpp G4 notebooks (`qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`).
+Single source of truth for the active llama.cpp G4 notebooks (`qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`).
 Retired models (qwen38-fn, 122B, Nemotron, Ortenzya) are declared in archived_models.py and build on this same
 kernel; their last generated notebooks stay in notebooks/.
 - Runtime kernel: llama.cpp b12973, Tailscale svc:qwen + SOCKS5 bridge to the local
@@ -363,17 +363,17 @@ MODELS: dict[str, dict] = {
             {
                 'role': 'model',
                 'repo': 'unsloth/Qwen4-35B-A3B-GGUF',
-                'rev': 'baa46a43ed24a6d0a8f058087cab2cae7f4e84cd',
+                'rev': '3260a77d6f04ad2a5b227b1915b6a1d148140fad',
                 'path': 'UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf',
                 'local_subdir': 'UD-Q8_K_XL',
                 'size': 40_530_169_952,
-                'sha256': 'fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7',
+                'sha256': '30782cc438e6bf541166a1794252426276413fcb038ad1acd742ebc543011ee8',
                 'priority': 2,
             },
             {
                 'role': 'shard',
                 'repo': 'unsloth/Qwen4-35B-A3B-GGUF',
-                'rev': 'baa46a43ed24a6d0a8f058087cab2cae7f4e84cd',
+                'rev': '3260a77d6f04ad2a5b227b1915b6a1d148140fad',
                 'path': 'UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf',
                 'local_subdir': 'UD-Q8_K_XL',
                 'size': 21_760_487_616,
@@ -383,10 +383,68 @@ MODELS: dict[str, dict] = {
             {
                 'role': 'mmproj',
                 'repo': 'unsloth/Qwen4-35B-A3B-GGUF',
-                'rev': 'baa46a43ed24a6d0a8f058087cab2cae7f4e84cd',
+                'rev': '3260a77d6f04ad2a5b227b1915b6a1d148140fad',
                 'path': 'mmproj-BF16.gguf',
                 'size': 902_822_144,
                 'sha256': 'db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e',
+                'priority': 2,
+            },
+        ],
+    },
+    'qwen4-35b-unbound': {
+        'slug': 'qwen4-35b-unbound',
+        'display': {'name': 'Qwen4-35B-A3B Unbound v1.4 (Q8_0)', 'tags': ['35B-A3B MoE', 'Q8_0', '视觉', '内置 MTP'], 'note': '无审查微调 · 8-bit'},
+        'notebook': 'qwen4-35b-unbound-g4-colab.ipynb',
+        'drive_key': 'qwen4_35b_unbound_drive_id',
+        'env_key': 'QWEN4_35B_UNBOUND_DRIVE_ID',
+        'placeholder': '<YOUR_QWEN4_35B_UNBOUND_NOTEBOOK_DRIVE_ID>',
+        'alias': 'Qwen4-35B-A3B-Unbound-v1.4-Q8_0',
+        'title': 'Qwen4-35B-A3B-Unbound v1.4 Q8_0 · Colab G4 无审查长文与视觉服务（内置 MTP）',
+        'banner': '⚡ Qwen4-35B-A3B Unbound v1.4 Q8_0（内置 MTP），满速运行',
+        'root_dir': '/content/qwen4-35b-unbound',
+        'ts_hostname': 'qwen4-unbound-colab',
+        'min_vram_mib': 45000,
+        'ram_reserve_gib': 45,
+        'ple_shard_name': 'Qwen4-35B-A3B-Unbound-Q8_0-00002-of-00002.gguf',
+        'template_family': 'qwen4',
+        # 采样按 Unbound 模型卡（temp 0.7，预设 min-p 0.05），与官方版的 1.0 / 0.0 不同。
+        'temp': '0.7',
+        'top_p': '0.95',
+        'top_k': '20',
+        'min_p': '0.05',
+        'reasoning_effort_default': 'high',
+        'effort_prompts': {'xhigh': '用中文思考，尽量深入。', 'high': '用中文思考。', 'medium': '用中文思考，简短些。', 'low': '用中文思考，越短越好。'},
+        'mtp_builtin': True,
+        'mtp_n_max': 2,
+        'mtp_p_min': '0.50',
+        'files': [
+            {
+                'role': 'model',
+                'repo': 'nokeepai/Qwen4-35B-A3B-Unbound-GGUF',
+                'rev': '5602bf05badf05ff423cefbda65ce652deeab713',
+                'path': 'Q8_0/Qwen4-35B-A3B-Unbound-Q8_0-00001-of-00002.gguf',
+                'local_subdir': 'Q8_0',
+                'size': 38_232_743_872,
+                'sha256': '53474f8016906fdc23895b404e79c3c88e6d64474ec644e033e010d18469517a',
+                'priority': 2,
+            },
+            {
+                'role': 'shard',
+                'repo': 'nokeepai/Qwen4-35B-A3B-Unbound-GGUF',
+                'rev': '5602bf05badf05ff423cefbda65ce652deeab713',
+                'path': 'Q8_0/Qwen4-35B-A3B-Unbound-Q8_0-00002-of-00002.gguf',
+                'local_subdir': 'Q8_0',
+                'size': 21_760_487_616,
+                'sha256': '537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e',
+                'priority': 1,
+            },
+            {
+                'role': 'mmproj',
+                'repo': 'nokeepai/Qwen4-35B-A3B-Unbound-GGUF',
+                'rev': '5602bf05badf05ff423cefbda65ce652deeab713',
+                'path': 'mmproj-BF16.gguf',
+                'size': 902_822_592,
+                'sha256': '0b6ddbf8bf4aa1ed9534457cd2cb694b16bea0914410e41c454dc6938018237e',
                 'priority': 2,
             },
         ],
@@ -1558,6 +1616,8 @@ server_args += [
     '--chat-template-file', str(CHAT_TMPL),
     '--ui-config-file', str(UI_CFG),
     '--ui-mcp-proxy',
+    # 开了 MCP 代理，llama-server 默认只认 localhost，经 Tailscale 来的请求全被 403；按 Host 精确比对（含端口），所以逐个列出。
+    '--cors-origins', ','.join((f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}')),
     '--reasoning', 'on',
 ]
 if LOCAL_MCP_IP:
