@@ -71,6 +71,13 @@ class CliYogaTests(unittest.TestCase):
         ka.assert_called_once_with('easycolab', 30)
 
 
+def setUpModule():
+    # The models this machine's owner added are not part of what is tested.
+    patch = mock.patch.object(ck, 'USER_MODELS_FILE', Path(__file__).with_name('no-user-models.json'))
+    patch.start()
+    unittest.addModuleCleanup(patch.stop)
+
+
 class RunnersExportTests(unittest.TestCase):
     def test_path_follows_env_override(self):
         with mock.patch.dict(os.environ, {'COLAB_YOGA_DIR': 'X:/yoga'}):

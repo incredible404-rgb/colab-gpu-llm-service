@@ -49,6 +49,12 @@ from stdio_utf8 import force_utf8
 from webui_console import console_code
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+CPP_TAG = 'b12973'  # the llama.cpp release every notebook and runner installs
+CONTEXT_TOKENS = 262144
+TEMPLATE_WITHIN = 32 * 1024 * 1024  # how far into the first GGUF file the notebook looks for the chat template
+# Models a user added with scripts/add_model.py: same schema as MODELS, kept out of git. They are exported to
+# Colab-yoga and start by slug like any other; notebooks and docs list only MODELS.
+USER_MODELS_FILE = Path(os.environ.get('COLAB_USER_MODELS') or ROOT_DIR / 'user_models.json')
 
 
 def _probe_my_drive_notebooks() -> Path | None:
@@ -451,7 +457,23 @@ MODELS: dict[str, dict] = {
     },
 }
 
-ALL_MODELS: dict[str, dict] = {**ARCHIVED_MODELS, **MODELS}
+
+def load_user_models(path: Path | None = None) -> dict[str, dict]:
+    """The models in user_models.json; {} without the file. A slug that MODELS has by now is left to MODELS."""
+    path = path or USER_MODELS_FILE
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        raise SystemExit(f'{path.name} cannot be read ({err}); fix or remove it')
+    if not isinstance(data, dict) or not all(isinstance(v, dict) and v.get('files') for v in data.values()):
+        raise SystemExit(f'{path.name} must map each slug to a model entry; fix or remove it')
+    return {slug: spec for slug, spec in data.items() if slug not in MODELS}
+
+
+USER_MODELS: dict[str, dict] = load_user_models()
+ALL_MODELS: dict[str, dict] = {**ARCHIVED_MODELS, **USER_MODELS, **MODELS}
 
 # effort_prompts 四档文本必须两两不同：llama.cpp 靠渲染差异探测 reasoning_effort_levels，/props 门禁要求报齐四档。
 # 只在生成端用、不写进首格 SPEC 的登记项。
@@ -713,7 +735,7 @@ def build_notebook_dict(spec: dict, config: dict, with_switch: bool = True) -> d
     bridge_note = '，并通过 Tailscale SOCKS5 隧道直连本机 MCP 桥（`local_mcp` 的 read/write/edit/bash 工具可在 WebUI 输入框一键开关）' if mcp_ip else ''
     overview_md = f"""# {spec['title']}
 
-- **模型别名**：`{alias}`（262,144 上下文 / 65,536 最大输出 / 16–64 GiB Prompt Cache + 槽位持久化）
+- **模型别名**：`{alias}`（{spec.get('context') or CONTEXT_TOKENS:,} 上下文 / {min(65536, (spec.get('context') or CONTEXT_TOKENS) // 2):,} 最大输出 / 16–64 GiB Prompt Cache + 槽位持久化）
 - **内存回收**：权重进显存后删掉内存盘里只供显存用的分片副本（生产模式在后台做），空出的内存一半给 Prompt Cache；服务不重启就不用重新下载。
 - **启动**：首格 `DEBUG_VERIFY = False`（调试新模型/改配置时设 True）。生产模式在 `/health` 返回 200 后立刻出就绪横幅；CUDA 预热、内存盘副本释放和 Tailscale 收尾放到后台。调试模式才做 /props 四档门禁、阻塞预热和额外大小核对。不跑拼写探针，也不做 SHA-256。
 - **热切换**：“热切换模型”格不释放 G4 就换跑另一个已登记模型，省掉重新分配运行时和装 llama.cpp / Tailscale 的时间。
@@ -785,7 +807,7 @@ PORT = 8081
 KEY = {json.dumps(api_key)}
 LOCAL_MCP_IP = {json.dumps(mcp_ip)}  # Tailscale IP of the PC running local_mcp; '' = no bridge
 FILES = SPEC['files']
-CPP_TAG = 'b12973'
+CPP_TAG = {CPP_TAG!r}
 CPP_URL = 'https://github.com/ggml-org/llama.cpp/releases/download/' + CPP_TAG
 
 def _local_path(f):
@@ -1253,10 +1275,10 @@ def verify_hashes():
         raise
 
 PARALLEL_SLOTS = 1
-SLOT_CONTEXT_TOKENS = 262144
+SLOT_CONTEXT_TOKENS = SPEC.get('context') or {CONTEXT_TOKENS}
 TOTAL_CONTEXT_TOKENS = SLOT_CONTEXT_TOKENS * PARALLEL_SLOTS
 UBATCH_SIZE = 2048
-MAX_OUTPUT_TOKENS = 65536
+MAX_OUTPUT_TOKENS = min(65536, SLOT_CONTEXT_TOKENS // 2)
 SLOT_SAVE_DIR = ROOT / 'slot-saves'
 SLOT_SAVE_DIR.mkdir(parents=True, exist_ok=True)
 CHAT_TMPL = ROOT / 'chat-template-clean.jinja'
@@ -1310,7 +1332,7 @@ def release_gpu_only_copies():
 
 if MODEL.exists():
     with MODEL.open('rb') as f:
-        raw_head = f.read(16 * 1024 * 1024)
+        raw_head = f.read({TEMPLATE_WITHIN})
     HEAD_CACHE.write_bytes(raw_head)
 else:
     raw_head = HEAD_CACHE.read_bytes()
@@ -1319,7 +1341,7 @@ key_pos = raw_head.index(struct.pack('<Q', len(tmpl_key)) + tmpl_key)
 val_pos = key_pos + 8 + len(tmpl_key)
 assert struct.unpack_from('<I', raw_head, val_pos)[0] == 8, 'tokenizer.chat_template 不是 GGUF 字符串类型'
 tmpl_len = struct.unpack_from('<Q', raw_head, val_pos + 4)[0]
-assert val_pos + 12 + tmpl_len <= len(raw_head), '模板超出前 16 MiB'
+assert val_pos + 12 + tmpl_len <= len(raw_head), '模板超出文件头的读取范围'
 tmpl_str = raw_head[val_pos + 12:val_pos + 12 + tmpl_len].decode('utf-8')
 
 # 官方模板只有 xhigh/medium/low 三档；换成四档，并按 effort_prompts 在 system 顶部注入一句中文引导。
@@ -1547,6 +1569,8 @@ elif fam == 'nemotron':
 {{%- endif -%}}'''
     assert nemo_gen_think_old in tmpl_str, '未找到预期的 nemotron add_generation_prompt 思考起手块'
     tmpl_str = tmpl_str.replace(nemo_gen_think_old, nemo_gen_think_new, 1)
+elif fam == 'generic':
+    pass  # 用户自行添加、模板不属于以上任何一族的模型：原样使用自带模板，思考按模板自己的规则来
 else:
     raise RuntimeError(f'未知 template_family={{fam}}：必须在 colab_kernel.py 中接入 universal_effort_block 四档思考支持')
 
@@ -1618,7 +1642,7 @@ server_args += [
     '--ui-mcp-proxy',
     # 开了 MCP 代理，llama-server 默认只认 localhost，经 Tailscale 来的请求全被 403；按 Host 精确比对（含端口），所以逐个列出。
     '--cors-origins', ','.join((f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}')),
-    '--reasoning', 'on',
+    '--reasoning', 'auto' if SPEC.get('template_family') == 'generic' else 'on',
 ]
 if LOCAL_MCP_IP:
     server_args += ['--ui-mcp-proxy-allow-private-urls']
@@ -1718,7 +1742,8 @@ def _warmup_cuda():
     requests.post('http://127.0.0.1:%d/v1/chat/completions' % PORT, headers=AUTH, timeout=600,
                   json={{'model': MODEL_ALIAS,
                         'messages': [{{'role': 'user', 'content': '请只回复“就绪”两个字。'}}],
-                        'max_tokens': 4, 'temperature': 0, 'reasoning_effort': 'low'}})
+                        'max_tokens': 4, 'temperature': 0,
+                        **({{}} if SPEC.get('template_family') == 'generic' else {{'reasoning_effort': 'low'}})}})
 
 if DEBUG_VERIFY:
     if server_just_started:
@@ -2256,7 +2281,7 @@ def yoga_legacy_runner_copies(primary: Path) -> list[Path]:
 
 
 def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
-    """Export headless cell-1 runner scripts for all active MODELS to Colab-yoga's install directory.
+    """Export headless cell-1 runner scripts for all active MODELS and the user's own to Colab-yoga's install directory.
 
     The default target (yoga_runners_path) is created on demand when COLAB_YOGA_DIR or LOCALAPPDATA is set;
     an explicit out_path, or a default without either variable, is skipped with a hint when its directory
@@ -2286,7 +2311,7 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
         dst.parent.mkdir(parents=True, exist_ok=True)
     marker ='就绪横幅 + WebUI 标签页 + 停机按钮'
     runners = {}
-    for slug, spec in MODELS.items():
+    for slug, spec in {**MODELS, **load_user_models()}.items():
         nb = build_notebook_dict(spec, config, with_switch=False)
         cell = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
         cut = cell.find(marker)
@@ -2299,6 +2324,7 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
             **spec.get('display', {}),
             'root_dir': spec['root_dir'],
             'min_vram_mib': spec['min_vram_mib'],
+            **({} if slug in MODELS else {'added': True}),
             'files': [
                 {
                     'name': f['path'],
@@ -2354,6 +2380,8 @@ def main():
         return
     if '--list' in args:
         print('Active MODELS:', ', '.join(f"{k} ({v['alias']})" for k, v in MODELS.items()))
+        if USER_MODELS:
+            print('Added (user_models.json):', ', '.join(f"{k} ({v['alias']})" for k, v in USER_MODELS.items()))
         print('Archived ARCHIVED_MODELS:', ', '.join(f"{k} ({v['alias']})" for k, v in ARCHIVED_MODELS.items()))
         return
     named = positional_args(args)
