@@ -45,7 +45,7 @@ GPU_MIB = 96_500
 # Compute buffers, recurrent state and the draft context. Measured 6.4 GiB on Qwen4-35B at 256K; rounded up.
 OVERHEAD = 7 * GIB
 MAX_FILES = 150 * GIB
-CONTEXTS = (262_144, 131_072, 65_536, 32_768)
+CONTEXTS = (500_000, 262_144, 131_072, 65_536, 32_768)
 KV_BYTES = 34 / 32  # q8_0, the cache type the notebook asks for
 FAMILIES = ('qwen4', 'qwen38_fn', 'gemma4', 'glm5_next', 'qwen35', 'nemotron')
 EFFORTS = {'xhigh': '用中文思考，尽量深入。', 'high': '用中文思考。', 'medium': '用中文思考，简短些。', 'low': '用中文思考，越短越好。'}

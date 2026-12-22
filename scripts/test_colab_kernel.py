@@ -130,7 +130,7 @@ class NotebookTests(unittest.TestCase):
             'SPEC': spec, 'MODEL': paths['model'], 'MMPROJ': paths.get('mmproj'),
             'DRAFT': paths.get('draft'), 'LORA': paths.get('lora'),
             'ple_in_tmpfs': True, 'SLOT_SAVE_DIR': '/test/slots', 'PROMPT_CACHE_MIB': 16384,
-            'TOTAL_CONTEXT_TOKENS': 262144, 'PARALLEL_SLOTS': 1, 'PORT': 8081,
+            'TOTAL_CONTEXT_TOKENS': 500000, 'PARALLEL_SLOTS': 1, 'PORT': 8081,
             'MODEL_ALIAS': spec['alias'], 'CHAT_TMPL': 'template.jinja', 'UI_CFG': 'ui.json',
             'UBATCH_SIZE': 512, 'MAX_OUTPUT_TOKENS': 65536, 'SERVICE_FQDN': 'qwen.example.ts.net',
         }
@@ -330,7 +330,7 @@ class MagpieSyncTests(unittest.TestCase):
 
     def test_sync_keeps_models_outside_registry_and_prunes_archived(self):
         listed = '  gw/Old-Model  low/medium\n  gw/Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS  low\n  other/x\n'
-        specs = '  gw/*  context 262144\n  gw/Custom-External  context 262144\n'
+        specs = '  gw/*  context 500000\n  gw/Custom-External  context 500000\n'
         calls = []
 
         def fake_run(argv, **kw):
