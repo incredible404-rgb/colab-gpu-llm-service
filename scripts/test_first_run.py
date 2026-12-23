@@ -352,6 +352,26 @@ class MagpieLauncherTests(unittest.TestCase):
         for private in ('Program Files', '.local/bin/magpie', 'Colab\u521b\u4f5c'):
             self.assertNotIn(private, source)
 
+    def test_main_auto_syncs_magpie_when_configured_and_skips_when_disabled(self):
+        real_cfg = {k: 'real-val' for k in sc.FIELDS}
+        real_cfg['magpie_provider'] = 'qwen-colab'
+        real_sources = {k: '.secrets.json' for k in sc.FIELDS}
+
+        for argv, want_sync in (
+            (['colab_kernel.py', SLUG], True),
+            (['colab_kernel.py', SLUG, '--no-sync-magpie'], False),
+            (['colab_kernel.py', SLUG, '--sanitized'], False),
+        ):
+            with self.subTest(argv=argv):
+                synced = []
+                with mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(ck, 'generate_one'), \
+                        mock.patch.object(ck, 'export_yoga_runners', return_value=True), \
+                        mock.patch.object(ck, 'load_config', return_value=(real_cfg, False, Path('.'), real_sources)), \
+                        mock.patch.object(ck, 'sync_magpie_models', side_effect=synced.append):
+                    self.assertEqual(ck.main(), 0)
+                self.assertEqual(synced, ['qwen-colab'] if want_sync else [])
+
 
 class YogaRunnersHintTests(unittest.TestCase):
     def test_skip_message_names_both_ways_to_fix_it(self):

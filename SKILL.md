@@ -114,7 +114,7 @@ python -X utf8 scripts/colab_cli.py stop --all               # 释放账号下�
 # 模型清单 / 探测 / 生成
 python -X utf8 scripts/colab_kernel.py --list                # 现役 MODELS 与归档 ARCHIVED_MODELS
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]  # 新模型 HF 预检：revision、字节数、sha256、张量数、PLE 表、聊天模板
-python -X utf8 scripts/colab_kernel.py --all                 # 生成全部现役 notebook，并导出 Colab-yoga runners（会话在跑时别重跑）
+python -X utf8 scripts/colab_kernel.py --all                 # 生成全部现役 notebook、导出 Colab-yoga runners，配了 magpie_provider 时自动同步 Magpie（加 --no-sync-magpie 跳过；会话在跑时别重跑）
 python -X utf8 scripts/colab_kernel.py <slug> --sanitized --output-dir dist/   # 脱敏副本，可公开
 
 # 可选：Colab-yoga 协同（旧子命令名 easycolab 仍可用）
@@ -195,7 +195,7 @@ Colab-yoga 起模型用的是本仓库导出的无头首格 `colab_kernel_runner
    - **模板族（`template_family`）与转义红线**：`'qwen38_fn'`（Qwen3.8-Flash-Next 与 27B，自动剥离 Unsloth 注入的 `high -> xhigh` 折合再打四档中文思考补丁）、`'qwen4'`（映射 `medium` 到原生 `high`，保留关闭思考与冲突报错）、`'gemma4'`（Gemma 4 Canonical 模板，`enable_thinking` 默认改 true）、`'glm5_next'` / `'qwen35'` / `'nemotron'`。在 `colab_kernel.py` 的 `oneclick_code = f"""..."""` 里新增模板匹配字符串时，Jinja 里的 `\n` 必须写成 **4 个反斜杠 `\\\\n`**。
 2. **登记进 `MODELS`**：在 `colab_kernel.py` 的 `MODELS` 新增 `<slug>` 条目（`base` 填 Hugging Face 上最初那个基模的仓库名，Colab-yoga 按它归类），按需新增薄入口 `scripts/make_<name>_notebook.py` 与 `references/<name>.md`。`drive_key` 由 `generate_one` 自动注册，并从本机 Drive 客户端数据库提取 `cloud_id` 写入 `.secrets.json`，无需手改 `secrets_config.py`。
 3. **跑本地单测**：`cd scripts && python -X utf8 -m unittest discover -p "test_*.py" -v`。套件对 `MODELS` 与 `ARCHIVED_MODELS` 全部条目做 AST 语法检查、生产路径零探针检查、启动指纹自检与模板补丁实跑。
-4. **一键生成并分发**：`python -X utf8 scripts/colab_kernel.py --all`；用 Magpie 网关的再加 `--sync-magpie`（命令行里找不到 `magpie` 时自动跳过并提示，其他人省略）。Colab 会话正在运行时不要重跑生成，以免覆盖云端正在使用的笔记本。跑完 `git status`，私有构建不要提交。
+4. **一键生成并分发**：`python -X utf8 scripts/colab_kernel.py --all`（配置了 `magpie_provider` 且本机有 `magpie` 时会自动同步 Magpie 的模型列表、上下文、视觉与推理档位；加 `--no-sync-magpie` 可显式跳过，未装 `magpie` 自动跳过）。改动模型、引擎、上下文、视觉或推理等级后，同步核验 `magpie model specs` 与 `magpie model efforts` 一致。Colab 会话正在运行时不要重跑生成，以免覆盖云端正在使用的笔记本。跑完 `git status`，私有构建不要提交。
 
 ### B. 归档与恢复（单点移动）
 

@@ -2717,10 +2717,10 @@ def _run_magpie(launcher: tuple[str, ...], *args: str, **kw) -> subprocess.Compl
 
 
 def sync_magpie_models(provider: str):
-    """Make the Magpie provider `provider` list the active MODELS (archived and removed ones taken off and reset)."""
+    """Make the Magpie provider `provider` list every active model (archived and removed ones taken off and reset)."""
     # `magpie provider models <id> <ids…>` 是整体替换：先读现有模型（model list + model specs）再取并集，
-    # 同时剔除并 reset 已移入 ARCHIVED_MODELS 的归档模型，确保 Magpie 不残留归档僵尸条目。
-    if not provider:
+    # 同时剔除并 reset 已移入 ARCHIVED_MODELS 或 removed_models 的归档/移除模型，确保 Magpie 不残留僵尸条目。
+    if not provider or is_placeholder(provider):
         print('magpie_provider is not set (.secrets.json or MAGPIE_PROVIDER): skipped --sync-magpie. '
               'Set it to the id of the Magpie provider that points at this service.')
         return
@@ -2733,18 +2733,25 @@ def sync_magpie_models(provider: str):
     existing = [tok.split('/', 1)[1] for tok in (listed + '\n' + specs).split()
                 if tok.startswith(provider + '/') and not tok.endswith('/*')]
     removed = load_removed_models()
-    contexts = {m['alias']: m.get('context') or CONTEXT_TOKENS for s, m in MODELS.items() if s not in removed}
-    aliases = list(contexts)
+    active_specs = listed_models()
+    by_alias = {m['alias']: m for m in active_specs.values()}
+    aliases = list(by_alias)
     archived_aliases = ({m['alias'] for s, m in ARCHIVED_MODELS.items() if s not in MODELS}
-                        | {MODELS[s]['alias'] for s in removed}) - set(aliases)
+                        | {MODELS[s]['alias'] for s in removed if s in MODELS}) - set(aliases)
     keep = [a for a in dict.fromkeys(existing + aliases) if a not in archived_aliases]
     for arch in sorted(archived_aliases & set(existing)):
         for sub in ('spec', 'efforts', 'wire', 'name'):
             _run_magpie(launcher, 'model', sub, f'{provider}/{arch}', '--reset', capture_output=True, check=False)
+    # Single-slot Colab G4 serves one model at a time on /v1/models; list=off prevents Magpie's
+    # periodic refresh from setting aside the other active presets whenever a different model runs.
+    _run_magpie(launcher, 'provider', 'set', provider, 'list=off', capture_output=True, check=False)
     _run_magpie(launcher, 'provider', 'models', provider, *keep, check=True)
-    for alias in aliases:
-        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(contexts[alias]), '--output', '65536',
-                    '--vision', 'on', '--reasoning', 'low,medium,high,xhigh', check=True)
+    for alias, spec in by_alias.items():
+        ctx = spec.get('context') or CONTEXT_TOKENS
+        vision = 'on' if any(f.get('role') == 'mmproj' for f in spec.get('files') or ()) else 'off'
+        reasoning = spec.get('magpie_reasoning') or 'low,medium,high,xhigh'
+        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(ctx), '--output', '65536',
+                    '--vision', vision, '--reasoning', reasoning, check=True)
 
 
 def probe_hf_repo(repo_id: str, rev: str = 'main') -> None:
@@ -2965,7 +2972,12 @@ def main():
         refused = bool(missing_required(sources)) and (_yoga_dir_created_on_demand()
                                                        or yoga_runners_path().parent.exists())
         export_yoga_runners(cfg)
-    if '--sync-magpie' in args:
+        provider = (cfg.get('magpie_provider') or '').strip()
+        if '--sync-magpie' in args:
+            sync_magpie_models(provider)
+        elif not refused and '--no-sync-magpie' not in args and provider and not is_placeholder(provider):
+            sync_magpie_models(provider)
+    elif '--sync-magpie' in args:
         sync_magpie_models((load_config([])[0].get('magpie_provider') or '').strip())
     return 1 if refused else 0
 
