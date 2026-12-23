@@ -181,7 +181,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 
 `start` 要分配实例、下载百 GB 级权重，可能阻塞数分钟到一小时，**不要在前台等**（会被 agent 工具的单次调用超时打断）：放后台（Git Bash 用 `&`，PowerShell 用 `Start-Process`，agent 工具用它的后台运行），盯日志里的 `[colab_cli] start OK` 或 `start FAILED`。`.secrets.json` 必填四项为空或仍是示例里的 `<YOUR_...>` 时，`start` 在分配之前就退出，不会烧 CU；失败时脚本会自动释放它创建的实例，仍请用 `status` 核验 `0 active`。
 
-`start` 成功后会输出 `[colab_cli] start OK in <秒>s`；之后 `http://qwen.<YOUR_TAILNET>.ts.net:443/v1` 是 OpenAI 兼容端点（请求里带 `Authorization: Bearer <api_key>`，但服务端不校验，见下表 `api_key` 一行），根路径是 WebUI，二者仅 tailnet 内可见。`start` / `launch` 在 `colab new` 之前会做本地预检（colab CLI 的 `pythonw.exe`、本机 Tailscale 在线、Tailscale OAuth 凭据能换到 token），不过就说明原因并退出、不开卡；确认无碍可加 `--skip-preflight`。开机前 `status` 读不到费率（无活动实例时为 0），确认话术按约 10 CU/h 报，开机后读 `start OK` 行里的 `rate`。
+`start` 成功后会输出 `[colab_cli] start OK in <秒>s`；之后 `http://qwen.<YOUR_TAILNET>.ts.net:443/v1` 是 OpenAI 兼容端点（请求里带 `Authorization: Bearer <api_key>`，但服务端不校验，见下表 `api_key` 一行），根路径是 WebUI，二者仅 tailnet 内可见。`start` / `launch` 在 `colab new` 之前会做本地预检（colab CLI 的 `pythonw.exe`、本机 Tailscale 在线、Tailscale OAuth 凭据能换到 token），不过就说明原因并退出、不开卡；确认无碍可加 `--skip-preflight`。开机前 `status` 读不到费率（无活动实例时为 0），G4 实测参考约 10 CU/h，开机后读 `start OK` 行里的 `rate`。
 
 ### `.secrets.json` 字段说明
 

@@ -9,7 +9,7 @@ description: 在 Google Colab 付费 GPU（默认 G4 96GB）上部署并管理 G
 
 **给 agent 的硬规则**
 
-1. 开机会烧付费 CU，起 GPU 前先向用户确认，确认话术必须带四样：当日费率、预计时长、粗算费用、当前余额。G4 实测约 **10 CU/h**（2026-11-07 两次开机均为 `rate 10.05 CU/h`）：没有活动实例时 `status` 的费率是 0，开机前读不到当日值，所以开机前的确认话术按约 10 CU/h 报并注明是实测参考；开机后读 `start OK` 行里的 `rate` 再向本人更正，以 Colab 页面为准。预计时长 = 冷启动（实测 2～2.5 分钟，大权重或慢网下载会更久，按 2～15 分钟报）+ 计划使用时长；例：用 2 小时约 20～25 CU。没人用就停，保活进程 45 分钟无推理流量也会自动 `colab stop`。任务结束必须 `stop --all` 并核验 `0 active`。
+1. 开机会烧付费 CU：G4 实测约 **10 CU/h**（2026-11-07 两次开机均为 `rate 10.05 CU/h`；无活动实例时 `status` 费率为 0，开机后读 `start OK` 行里的 `rate`，以 Colab 页面为准）。冷启动实测 2～2.5 分钟（大权重或慢网下载按 2～15 分钟计）。没人用就停，保活进程 45 分钟无推理流量也会自动 `colab stop`；任务结束必须 `stop --all` 并核验 `0 active`。
 2. `.secrets.json` 与不带 `--sanitized` 生成的 notebooks 含真实密钥，不回显、不提交、不外传。私有构建默认写进被 `.gitignore` 忽略的 `notebooks/private/`，不会覆盖仓库里已提交的脱敏版（技能目录是 `git clone`，覆盖了会挡住以后的 `git pull`）；脱敏构建（`--sanitized`）才写 `notebooks/`。每次生成完仍跑 `git status`，含密钥的文件不要 `git add`。
 3. 状态以命令实时输出为准（`status`、`colab_kernel.py --list`），不要凭本文档回答余额、费率或模型清单。
 4. 第一次 Google OAuth 授权必须由本人完成（见第 0 节）。脚本里的每次 `colab` 调用都关闭了 stdin，未授权时一行报错 `colab CLI is not authorized ... (SKILL.md section 0 ...)` 并带授权链接，不会卡 3 分钟；看到它就停下，把链接交给本人，不要自己等输入，也不要在 agent 终端里直接跑 `colab sessions`（它会卡在 `input()`）。
