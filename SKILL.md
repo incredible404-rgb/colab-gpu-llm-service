@@ -1,6 +1,6 @@
 ---
 name: colab-gpu-llm-service
-description: 在 Google Colab 付费 GPU（默认 G4 96GB）上部署并管理 GGUF 大模型服务（llama.cpp、MTP 投机解码），经 Tailscale 提供 OpenAI 兼容接口，内核心跳保活。用于首次安装开机、启停续命 Colab GPU、查 CU 余额与燃烧率、增删切换模型、显存核算、清理 [?] 幽灵实例、排障、对接 Colab-yoga 托盘。Deploy and run GGUF LLMs on a paid Colab G4 via google-colab-cli (heartbeat, Tailscale, CU accounting).
+description: "在 Google Colab 付费 GPU（默认 G4 96GB）部署管理 GGUF 模型服务（llama.cpp、MTP 投机解码、Tailscale OpenAI 接口、心跳保活）：开机/启停续命、查 CU 余额与燃烧率、增删模型、显存核算、清幽灵实例、排障、对接 Colab-yoga 托盘。"
 ---
 
 # Colab GPU LLM Service
