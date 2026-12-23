@@ -196,10 +196,13 @@ class NotebookTests(unittest.TestCase):
     def test_prepare_strata_requires_binaries_and_matching_tag(self):
         src = _cell(self.nbs['qwen38-huihui-v2-q5-strata'], 'persistent-setup')
         tree = ast.parse(src)
+        names = ('_unescape_mountinfo', '_has_colab_cgroup_escape', '_strata_paths',
+                 '_driver_ge', '_strata_cgroup_patch_source', '_ensure_strata_cgroup_patch', 'prepare_strata')
         funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
-                 if isinstance(node, ast.FunctionDef) and node.name in ('_strata_paths', '_driver_ge', 'prepare_strata')}
+                 if isinstance(node, ast.FunctionDef) and node.name in names}
         consts = '\n'.join(line for line in src.splitlines()
-                           if line.startswith(('STRATA_TAG = ', 'STRATA_CONTROL_URL = ',
+                           if line.startswith(('STRATA_TAG = ', 'STRATA_ENGINE_RELEASE = ',
+                                               'STRATA_CGROUP_PATCH_ID = ', 'STRATA_CONTROL_URL = ',
                                                'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
                                                'STRATA_DFLASH2_URL = ')))
         spec = _runtime_spec(src)
@@ -232,6 +235,86 @@ class NotebookTests(unittest.TestCase):
             # Second call with matching tag & files is a no-op
             ns['prepare_strata']()
             self.assertEqual(sh.call_count, 2)
+
+    def test_strata_colab_cgroup_escape_and_ple_io_gating(self):
+        src = _cell(self.nbs['qwen38-heretic2-q8-strata'], 'persistent-setup')
+        self.assertIn("if (_has_colab_cgroup_escape()", src)
+        self.assertIn("and '--resident-budget-gib' in _strata_args", src)
+        self.assertIn("and '--ple-io' not in _strata_args", src)
+        self.assertIn("_strata_args += ['--ple-io', 'anon']", src)
+        # Q4/Q5 Strata presets do not pass --resident-budget-gib so never trigger patch or --ple-io anon
+        self.assertNotIn('--resident-budget-gib', ck.MODELS['qwen38-huihui-v2-strata']['strata_args'])
+        self.assertNotIn('--resident-budget-gib', ck.MODELS['qwen38-huihui-v2-q5-strata']['strata_args'])
+        tree = ast.parse(src)
+        names = ('_unescape_mountinfo', '_has_colab_cgroup_escape', '_strata_cgroup_patch_source',
+                 '_strata_paths', '_ensure_strata_cgroup_patch', 'prepare_strata')
+        funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in names}
+        consts = '\n'.join(line for line in src.splitlines()
+                           if line.startswith(('STRATA_TAG = ', 'STRATA_ENGINE_RELEASE = ',
+                                               'STRATA_CGROUP_PATCH_ID = ', 'STRATA_CONTROL_URL = ',
+                                               'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
+                                               'STRATA_DFLASH2_URL = ')))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cg_root = root / 'sys_cg'
+            colab_mp = root / 'colab dir' / 'jupyter-children'
+            cg_root.mkdir()
+            colab_mp.mkdir(parents=True)
+            cg_file = root / 'cgroup'
+            mi_file = root / 'mountinfo'
+            ns = {'Path': Path, 'os': mock.Mock(access=lambda p, m: Path(p).is_file()), 'shutil': shutil, 'sh': mock.Mock(),
+                  'subprocess': mock.Mock(), 'print': mock.Mock(),
+                  'STRATA_DIST': root / 'strata-dist', 'SPEC': _runtime_spec(src)}
+            exec(consts + '\n' + '\n'.join(funcs.values()), ns)
+            esc_mp = colab_mp.as_posix().replace(' ', '\\040')
+            cg_file.write_text('0::/../../jupyter-children\n', encoding='utf-8')
+            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            mi_file.write_text(
+                f'1069 1068 0:27 / {cg_root.as_posix()} ro - cgroup2 cgroup rw\n'
+                f'1080 1074 0:27 /../../jupyter-children {esc_mp} ro - cgroup2 cgroup2 rw\n',
+                encoding='utf-8',
+            )
+            self.assertTrue(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            cg_file.write_text('0::/../../jupyter-children2\n', encoding='utf-8')
+            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            cg_file.write_text('0::/box\n', encoding='utf-8')
+            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            # Hot-switch: cached unpatched STRATA_DIST still invokes _ensure_strata_cgroup_patch()
+            sdist = root / 'strata-dist'
+            (sdist / 'control' / 'c' / 'serve').mkdir(parents=True)
+            (sdist / 'control' / 'c' / 'serve' / 'server.py').write_text('', encoding='utf-8')
+            (sdist / 'control' / 'c' / 'python' / 'bin').mkdir(parents=True)
+            (sdist / 'control' / 'c' / 'python' / 'bin' / 'python3').write_text('', encoding='utf-8')
+            (sdist / 'engine' / 'e').mkdir(parents=True)
+            (sdist / 'engine' / 'e' / 'strata').write_text('', encoding='utf-8')
+            (sdist / 'drafters').mkdir(parents=True)
+            (sdist / 'drafters' / 'd.pack').write_text('', encoding='utf-8')
+            (sdist / '.strata-tag').write_text(ck.STRATA_TAG, encoding='utf-8')
+            called = mock.Mock()
+            ns['_ensure_strata_cgroup_patch'] = called
+            ns['os'] = mock.Mock(access=lambda p, m: Path(p).is_file())
+            ns['prepare_strata']()
+            called.assert_called_once()
+            # Verify patch anchor applies cleanly to the upstream v0.2.39 snippet
+            sample = (
+                '#include "strata/core/conversation_memory.hpp"\n'
+                '        auto path = (root / line.substr(4)).lexically_normal();\n'
+                '        if (path.string().rfind(root.string(), 0) != 0) { m.why = "the process\'s cgroup path leaves the cgroup mount"; return false; }\n'
+                '        // #5196: a process whose "0::" path is not in this mount (a container without a cgroup namespace of its own: its\n'
+                '        // /proc/self/cgroup names the host\'s path, while /sys/fs/cgroup is its own group) - the mount\'s root is that group.\n'
+                '        // On a real v2 host the root has no memory.max and imposes nothing, so MemAvailable alone applies then.\n'
+                '        if (!std::filesystem::is_directory(path)) path = root;\n'
+                '        v2 = true;\n'
+                '        while (path.string().rfind(root.string(), 0) == 0) {\n'
+                '            if (path == root) break;\n'
+                '        }\n'
+                '    if (!v2 && !v1_path.empty()) {\n'
+            )
+            patched = ns['_strata_cgroup_patch_source'](sample)
+            self.assertIn('std::filesystem::path walk_root = root;', patched)
+            self.assertIn('if (path == walk_root || path.parent_path() == path) break;', patched)
+            self.assertNotIn('if (path == root) break;', patched)
 
     def test_mcp_private_urls_require_local_bridge(self):
         spec = ck.MODELS['qwen4-35b-a3b']
