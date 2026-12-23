@@ -353,6 +353,10 @@ class MagpieSyncTests(unittest.TestCase):
         self.assertNotIn('*', replace)
         for spec in ck.MODELS.values():
             self.assertIn(spec['alias'], replace)
+            told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
+            self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
+        self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
+                         dict.fromkeys(('qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
         self.assertEqual(len(replace), len(set(replace)))
 
 
