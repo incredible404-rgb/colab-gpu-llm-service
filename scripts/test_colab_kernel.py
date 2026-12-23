@@ -186,6 +186,10 @@ class NotebookTests(unittest.TestCase):
             self.assertIn('prepare_strata', src)
             self.assertIn("body.get('loaded') is False", src)
             self.assertIn('STRATA_DFLASH2_URL', src)
+            self.assertIn("if _strata_effort == 'xhigh':", src)
+            self.assertIn("'draft_model'", src)
+            self.assertIn("'allowed_hosts': [SERVICE_FQDN]", src)
+            self.assertIn("'--vision', '--vram-reserve-mib', '700'", src)
         self.assertIn('--resident-budget-gib', ck.MODELS['qwen38-heretic2-q8-strata']['strata_args'])
         self.assertEqual(ck.MODELS['qwen38-huihui-v2-q5-strata']['strata_env'].get('STRATA_MMQ_KQ'), '1')
 

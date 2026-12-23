@@ -1076,6 +1076,9 @@ def prepare_strata():
     if (STRATA_DIST.exists() and tag_stamp.exists()
             and tag_stamp.read_text(encoding='utf-8').strip() == STRATA_TAG
             and _strata_paths() is not None):
+        if SPEC.get('strata_drafter') == 'dflash2' and _strata_paths().get('dflash2') is None:
+            (STRATA_DIST / 'drafters').mkdir(parents=True, exist_ok=True)
+            sh(f'curl -fsSL "{{STRATA_DFLASH2_URL}}" -o "{{STRATA_DIST / "drafters" / Path(STRATA_DFLASH2_URL).name}}"')
         return
     shutil.rmtree(STRATA_DIST, ignore_errors=True)
     for sub in ('control', 'engine', 'drafters'):
@@ -1155,6 +1158,10 @@ if _drafter_mode == 'dflash2' and _sp.get('dflash2') is not None:
 else:
     _drafter_mode = 'off'
 
+_strata_effort = SPEC.get('strata_reasoning_effort') or SPEC.get('reasoning_effort_default') or 'high'
+if _strata_effort == 'xhigh':
+    _strata_effort = 'high'
+
 _strata_cfg_data = {{
     'exe': str(_sp['exe']),
     'args': _strata_args,
@@ -1166,7 +1173,7 @@ _strata_cfg_data = {{
     'host': '127.0.0.1',
     'port': PORT,
     'effort_position': 'start',
-    'reasoning_effort': SPEC.get('reasoning_effort_default') or 'xhigh',
+    'reasoning_effort': _strata_effort,
     'drafting': _drafter_mode,
     'sampling': {{
         'temperature': float(SPEC['temp']),
@@ -1174,9 +1181,14 @@ _strata_cfg_data = {{
         'top_k': int(SPEC['top_k']),
         'min_p': float(SPEC['min_p']),
     }},
+    'allowed_hosts': [SERVICE_FQDN],
     'trusted_origins': [f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}', f'http://{{SERVICE_FQDN}}'],
 }}
+if _drafter_mode == 'dflash2' and _sp.get('dflash2') is not None:
+    _strata_cfg_data['draft_model'] = str(_sp['dflash2'])
 if MMPROJ and MMPROJ.exists() and _sp.get('vision') is not None:
+    if '--vision' not in _strata_args:
+        _strata_args += ['--vision', '--vram-reserve-mib', '700']
     _strata_cfg_data['vision'] = {{
         'exe': str(_sp['vision']),
         'mmproj': str(MMPROJ),
