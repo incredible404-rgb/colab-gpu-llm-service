@@ -207,14 +207,17 @@ class ChoiceTests(unittest.TestCase):
             self.assertEqual(am.quant_of(name), quant)
 
     def test_the_estimate_covers_what_a_real_g4_used(self):
-        # Qwen4-35B-A3B Unbound Q8_0 at 500K: the estimate stays near the measured 256K load.
+        # Qwen4-35B-A3B Unbound Q8_0 at 256K: 45.6 GiB in use on a G4 (2026-12-21). Nothing is measured at 500K yet.
         kv = {'general.architecture': 'qwen4exp', 'qwen4exp.block_count': 41, 'qwen4exp.context_length': 1048576,
               'qwen4exp.attention.head_count': 16, 'qwen4exp.attention.head_count_kv': 2, 'qwen4exp.attention.key_length': 256,
               'qwen4exp.attention.value_length': 256, 'qwen4exp.attention.indexer.head_count': 4,
               'qwen4exp.attention.indexer.key_length': 128, 'qwen4exp.attention.recurrent_layers': [i % 4 != 3 for i in range(41)]}
-        fit = am.plan(38_232_743_872 + 902_822_592, 60_896_054_080, kv)
+        weights = 38_232_743_872 + 902_822_592, 60_896_054_080
+        fit = am.plan(*weights, {**kv, 'qwen4exp.context_length': 262_144})
+        self.assertEqual((fit['fits'], fit['context']), (True, 262_144))
+        self.assertTrue(45.6 <= fit['need_mib'] / 1024 <= 49, fit)
+        fit = am.plan(*weights, kv)
         self.assertEqual((fit['fits'], fit['context']), (True, 500_000))
-        self.assertTrue(50 <= fit['need_mib'] / 1024 <= 53, fit)
 
     def test_the_context_shrinks_before_the_model_is_refused(self):
         dense = {**LLAMA, 'llama.context_length': 262_144, 'llama.block_count': 80, 'llama.embedding_length': 8192, 'llama.attention.head_count': 64}

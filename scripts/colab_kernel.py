@@ -50,7 +50,7 @@ from webui_console import console_code
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CPP_TAG = 'b12973'  # the llama.cpp release every notebook and runner installs
-CONTEXT_TOKENS = 500_000
+CONTEXT_TOKENS = 500_000  # for a model that names no 'context' of its own
 TEMPLATE_WITHIN = 32 * 1024 * 1024  # how far into the first GGUF file the notebook looks for the chat template
 # Models a user added with scripts/add_model.py: same schema as MODELS, kept out of git. They are exported to
 # Colab-yoga and start by slug like any other; notebooks and docs list only MODELS.
@@ -134,6 +134,7 @@ MODELS: dict[str, dict] = {
         'banner': '🔓 Huihui v2 原生消融 125B · UD-Q4_K_XL-V2，满速运行',
         'root_dir': '/content/qwen38-huihui-v2',
         'ts_hostname': 'qwen-g4huihui-colab',
+        'context': 262_144,  # what it was trained for; llama.cpp caps the slot there and the rest of the cache is wasted
         'min_vram_mib': 85000,
         'ram_reserve_gib': 95,
         'ple_shard_name': _HUIHUI_NAME.format(2),
@@ -194,6 +195,7 @@ MODELS: dict[str, dict] = {
         'banner': '🔓 Gemma 4 31B ARA Heretic Q8_0，满速运行',
         'root_dir': '/content/gemma4-31b',
         'ts_hostname': 'gemma4-31b-colab',
+        'context': 262_144,  # what it was trained for; llama.cpp caps the slot there and the rest of the cache is wasted
         'min_vram_mib': 35000,
         'ram_reserve_gib': 30,
         'ple_shard_name': None,
@@ -251,6 +253,7 @@ MODELS: dict[str, dict] = {
         'banner': '🔓 Qwen3.8 27B RVN Heretic BF16 原精度满血，满速运行',
         'root_dir': '/content/qwen38-27b-rvn',
         'ts_hostname': 'qwen-rvn27b-colab',
+        'context': 262_144,  # what it was trained for; llama.cpp caps the slot there and the rest of the cache is wasted
         'min_vram_mib': 60000,
         'ram_reserve_gib': 45,
         'ple_shard_name': None,
@@ -308,6 +311,8 @@ MODELS: dict[str, dict] = {
         'banner': '🔓 GLM-5.3-Flash 320B-A18B GSQ-RCO-Q4（合入 LoRA-v2），满速运行',
         'root_dir': '/content/glm53-flash',
         'ts_hostname': 'glm53-flash-colab',
+        # Trained for 1M, but with 81.1 GiB of weights on the card a 500K cache is not expected to fit; never measured.
+        'context': 262_144,
         'min_vram_mib': 85000,
         # 预留 65 GiB 给前 19 层（含 16 个 MoE 层共 47.00 GiB）CPU 专家锁页内存 + 16 GiB Prompt Cache；127.66 GiB 单文件直落 /content 本地盘。
         'ram_reserve_gib': 65,
@@ -1710,7 +1715,7 @@ def configured_server():
         return False
     if DEBUG_VERIFY:
         props = requests.get('http://127.0.0.1:%d/props' % PORT, headers=AUTH, timeout=10).json()
-        if props.get('default_generation_settings', {{}}).get('n_ctx') != SLOT_CONTEXT_TOKENS:
+        if props.get('default_generation_settings', {{}}).get('n_ctx') != -(-SLOT_CONTEXT_TOKENS // 256) * 256:  # llama.cpp rounds -c up to 256
             return False
         if props.get('total_slots') != PARALLEL_SLOTS:
             return False
@@ -2210,7 +2215,8 @@ def sync_magpie_models(provider: str):
     existing = [tok.split('/', 1)[1] for tok in (listed + '\n' + specs).split()
                 if tok.startswith(provider + '/') and not tok.endswith('/*')]
     removed = load_removed_models()
-    aliases = [m['alias'] for s, m in MODELS.items() if s not in removed]
+    contexts = {m['alias']: m.get('context') or CONTEXT_TOKENS for s, m in MODELS.items() if s not in removed}
+    aliases = list(contexts)
     archived_aliases = ({m['alias'] for s, m in ARCHIVED_MODELS.items() if s not in MODELS}
                         | {MODELS[s]['alias'] for s in removed}) - set(aliases)
     keep = [a for a in dict.fromkeys(existing + aliases) if a not in archived_aliases]
@@ -2219,7 +2225,7 @@ def sync_magpie_models(provider: str):
             _run_magpie(launcher, 'model', sub, f'{provider}/{arch}', '--reset', capture_output=True, check=False)
     _run_magpie(launcher, 'provider', 'models', provider, *keep, check=True)
     for alias in aliases:
-        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(CONTEXT_TOKENS), '--output', '65536',
+        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(contexts[alias]), '--output', '65536',
                     '--vision', 'on', '--reasoning', 'low,medium,high,xhigh', check=True)
 
 
