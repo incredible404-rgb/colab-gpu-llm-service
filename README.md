@@ -65,13 +65,13 @@ flowchart LR
 
 ## 投机解码与采样参数
 
-`llama.cpp b12973` 以 `--spec-type draft-mtp` 启用投机解码。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
+`llama.cpp b13665`（含 `--moe-cache-fit` 动态专家缓存）以 `--spec-type draft-mtp` 启用投机解码；超大 MoE 模型还可通过原生集成的 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` + `DFlash2`）将热专家常驻 96 GB 显存、其余专家放入 176 GiB DDR5 内存。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen3.8-Flash-Next Strata 与高位宽配置](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
 
 ## Tailscale Service 私网固定入口
 
 运行时使用由 OAuth 客户端动态签发的单次、临时（ephemeral）、带 `tag:colab` 标签的认证密钥加入你的 Tailnet，并发布 `svc:qwen` 服务。在 Tailscale ACL 中配置 `autoApprovers.services` 后，全程无需人工登录或点击批准，跨运行时的访问地址始终固定为 `qwen.<YOUR_TAILNET>.ts.net`。ACL 配置片段与两种常见故障模式（中断单元格杀掉守护进程、漏传 `--statedir` 导致 HTTPS 失效）见 [`references/tailscale-serve.md`](references/tailscale-serve.md)。
 
-该服务仅在你的 Tailnet 私网内可见，因此打开 WebUI 无需粘贴 API Key。运行时使用 Tailscale 1.106.3。配置本机 MCP 文件桥时，内核会传入 `--ui-mcp-proxy-allow-private-urls`，让 b12973 的 WebUI 代理能连接桥的回环地址。若你需要通过 Funnel 或任何公网入口暴露服务，请务必先加上 `--api-key-file`。
+该服务仅在你的 Tailnet 私网内可见，因此打开 WebUI 无需粘贴 API Key。运行时使用 Tailscale 1.106.3。配置本机 MCP 文件桥时，llama.cpp 传入 `--ui-mcp-proxy-allow-private-urls`，Strata 写入 `trusted_origins` 与 `mcp_servers`，让 WebUI 代理能连接桥的回环地址。若你需要通过 Funnel 或任何公网入口暴露服务，请务必先加上 `--api-key-file`。
 
 ## 主力轨道：官方 Colab CLI 无头启动 + 30 秒内核心跳
 
@@ -88,7 +88,7 @@ python -X utf8 scripts/colab_cli.py status                # 查看余额、燃�
 python -X utf8 scripts/colab_cli.py stop   --all          # 释放全部实例；若残留无名会话则自动回退调用 colab_sync --release-all
 ```
 
-- **模型代号（slug）：** 现役 `qwen38-huihui-v2`（默认）、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
+- **模型代号（slug）：** 现役 `qwen38-huihui-v2-q5-strata`（默认 · Strata）、`qwen38-heretic2-q8-strata`、`qwen38-huihui-v2-q5`、`qwen38-huihui-v2-strata`、`qwen38-huihui-v2`、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
 - **用链接添加模型：** `python -X utf8 scripts/add_model.py inspect <Hugging Face 链接>` 列出每个版本在 G4 上放不放得下、能用多长的上下文，`add <链接> [--choice <id>]` 登记并导出（不选就用推荐的版本），`remove <slug>` 从清单里移除（自带的模型也行，`list` 列出移除过的，`restore <slug>` 放回）。登记在被 git 忽略的 `user_models.json`，之后按 slug 启动，或在 Colab-yoga 里加载；Colab-yoga 的「管理」窗口用的就是它。它还会顺着模型卡找到最初的基模，Colab-yoga 据此把同一基模的版本归在一起。聊天模板不属于已适配的几族时原样使用，没有四档中文思考。
 - **停止时自动回退：** 若 `colab sessions` 显示存在无名 `[?]` 分配（例如从浏览器标签页启动的会话或孤立的 CLI 会话），`colab_cli.py stop --all`（只有它会这样升级成释放整个账号；`stop <slug>` 停完那一个名字后，只会把连续两次都显示为 `[?]` 的无名分配按 endpoint 逐个释放并核验，绝不动有本地名字的会话，包括 Colab-yoga 的，也不调用 `stop_all`）按成本从低到高依次处理：① 装了 Colab-yoga 时调它的 bridge `stop_all`（按 endpoint 调官方 unassign，不需要浏览器）；② 仍有残留则调后备轨道的 `colab_sync.py --release-all`，通过 `/tun/m/unassign` 强制释放并核验 `0 active / 0.00 CU/h`（需要浏览器驱动）；③ 还不行就打印提示，请到 Colab 网页“代码执行程序 → 管理会话”手动终止。
 - CLI 会话无法读取 Colab Secrets 或挂载 Google Drive；内核直接从锁定的 Hugging Face commit 下载权重，并在本地存在 `HF_TOKEN` 时自动转发；现役模型都是公开权重，不需要 `HF_TOKEN`。此外 G4 不接受 `--high-mem` 参数，且 `colab exec` 默认 30 秒超时（需显式传 `--timeout`），脚本已内置处理这两项细节。

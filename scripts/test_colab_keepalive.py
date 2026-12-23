@@ -126,6 +126,19 @@ class IdleTests(unittest.TestCase):
         self.assertTrue(ka.inference_active(
             [{'is_processing': False, 'n_past': 10, 'last_request_time': '2026-11-06T12:00:00Z'}], fp)[0])
 
+    def test_strata_v1_status_counts_identical_short_requests(self):
+        slot = [{'id': 0, 'n_ctx': 262144, 'is_processing': False, 'n_prompt_tokens': 42}]
+        self.assertTrue(ka._needs_strata_status(slot))
+        self.assertFalse(ka._needs_strata_status([{'id': 0, 'is_processing': False, 'n_past': 42}]))
+        active, fp = ka.inference_active(slot, None, status={'activity': {'requests': 3, 'in_flight': 0, 'last_request_at': 100}})
+        self.assertTrue(active)
+        active2, fp2 = ka.inference_active(slot, fp, status={'activity': {'requests': 3, 'in_flight': 0, 'last_request_at': 100}})
+        self.assertFalse(active2)
+        active3, _ = ka.inference_active(slot, fp2, status={'activity': {'requests': 4, 'in_flight': 0, 'last_request_at': 105}})
+        self.assertTrue(active3)
+        active4, _ = ka.inference_active(slot, fp2, status={'activity': {'requests': 3, 'in_flight': 1, 'last_request_at': 100}})
+        self.assertTrue(active4)
+
 
 class KernelBeatTests(unittest.TestCase):
     def test_yoga_activity_uses_minimal_health_without_requesting_private_status(self):

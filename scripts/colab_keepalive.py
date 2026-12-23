@@ -90,7 +90,31 @@ MAX_HOURS = 24
 LOG_MAX_BYTES = 256 * 1024
 PING_TIMEOUT_S = 10
 SLOT_TOKEN_KEYS = ('n_past', 'n_decoded', 'n_prompt_tokens')
-SLOT_TIME_KEYS = ('last_request_time', 't_last_used', 'last_used')
+SLOT_TIME_KEYS = ('id_task', 'last_request_time', 't_last_used', 'last_used')
+
+
+def _needs_strata_status(slots) -> bool:
+    """True when /slots matches Strata's shape (n_prompt_tokens present, no n_past / id_task)."""
+    return bool(slots) and all(
+        isinstance(s, dict) and 'n_prompt_tokens' in s and 'n_past' not in s and 'id_task' not in s
+        for s in slots
+    )
+
+
+def status_activity_stamps(status) -> tuple[bool, tuple[str, ...]]:
+    """Extract activity (in_flight, stamps) from Strata's GET /v1/status payload."""
+    if not isinstance(status, dict):
+        return False, ()
+    act = status.get('activity')
+    if not isinstance(act, dict):
+        return False, ()
+    in_flight = bool((act.get('in_flight') or 0) > 0)
+    stamps = []
+    if isinstance(act.get('requests'), (int, float)):
+        stamps.append('req:' + str(int(act['requests'])))
+    if act.get('last_request_at') not in (None, ''):
+        stamps.append('at:' + str(act['last_request_at']))
+    return in_flight, tuple(stamps)
 
 
 def keep_alive_url(domain: str, endpoint: str) -> str:
@@ -148,17 +172,21 @@ def slots_fingerprint(slots) -> tuple:
     return busy, tokens, tuple(stamps)
 
 
-def inference_active(slots, prev) -> tuple:
-    """Whether this /slots sample is a new or ongoing request.
+def inference_active(slots, prev, status=None) -> tuple:
+    """Whether this /slots (and optional Strata /v1/status) sample is a new or ongoing request.
 
     The first successful sample counts as activity so the idle clock starts
     when the server appears, not when the daemon started. After that, busy,
-    a token-counter change, or a changed last-request timestamp resets it.
+    a token-counter change, or a changed request stamp resets it.
     """
-    fp = slots_fingerprint(slots)
+    busy, tokens, stamps = slots_fingerprint(slots)
+    if not stamps and status is not None:
+        st_busy, st_stamps = status_activity_stamps(status)
+        busy = busy or st_busy
+        stamps = st_stamps
+    fp = (busy, tokens, stamps)
     if prev is None:
         return True, fp
-    busy, tokens, stamps = fp
     if busy or tokens != prev[1] or stamps != prev[2]:
         return True, fp
     return False, fp
@@ -478,6 +506,7 @@ def main(argv: list[str]) -> int:
         log('keep_alive_stopped reason=missing_tailnet_fqdn_or_api_key')
         return 1
     slots_url = 'http://%s:443/slots' % fqdn
+    v1_status_url = 'http://%s:443/v1/status' % fqdn
     slots_hdr = {'Authorization': 'Bearer ' + api_key}
 
     def save(**kw) -> None:
@@ -578,11 +607,20 @@ def main(argv: list[str]) -> int:
                 slots = slots_http.get(slots_url, headers=slots_hdr, timeout=10).json()
                 if isinstance(slots, dict):
                     slots = slots.get('slots') or slots.get('data') or []
-                active, prev_fp = inference_active(slots, prev_fp)
-                server_seen = True
-                busy = slots_fingerprint(slots)[0]
-                if active:
-                    last_active = time.monotonic()
+                if slots:
+                    status_data = None
+                    if _needs_strata_status(slots):
+                        try:
+                            sr = slots_http.get(v1_status_url, headers=slots_hdr, timeout=5)
+                            if sr.status_code == 200:
+                                status_data = sr.json()
+                        except Exception:
+                            status_data = None
+                    active, prev_fp = inference_active(slots, prev_fp, status=status_data)
+                    server_seen = True
+                    busy = prev_fp[0]
+                    if active:
+                        last_active = time.monotonic()
             except Exception:
                 pass
             if server_seen:

@@ -166,7 +166,11 @@ Colab-yoga 起模型用的是本仓库导出的无头首格 `colab_kernel_runner
 
 | slug | 服务端 `alias` | 参考文档 |
 |---|---|---|
-| `qwen38-huihui-v2`（默认） | `Huihui-Qwen3.8-Flash-Next-abliterated-v2-UD-Q4_K_XL` | [`qwen38-flash-next-huihui-v2-g4.md`](references/qwen38-flash-next-huihui-v2-g4.md) |
+| `qwen38-huihui-v2-q5-strata`（默认 · Strata） | `Huihui-Qwen3.8-Flash-Next-abliterated-v2-UD-Q5_K_XL-Strata` | [`qwen38-flash-next-strata-g4.md`](references/qwen38-flash-next-strata-g4.md) |
+| `qwen38-heretic2-q8-strata`（Strata · Q8_0） | `Qwen3.8-Flash-Next-Heretic-2-Q8_0-Strata` | [`qwen38-flash-next-strata-g4.md`](references/qwen38-flash-next-strata-g4.md) |
+| `qwen38-huihui-v2-q5`（llama.cpp · Q5） | `Huihui-Qwen3.8-Flash-Next-abliterated-v2-UD-Q5_K_XL` | [`qwen38-flash-next-strata-g4.md`](references/qwen38-flash-next-strata-g4.md) |
+| `qwen38-huihui-v2-strata`（Strata · Q4 极速） | `Huihui-Qwen3.8-Flash-Next-abliterated-v2-UD-Q4_K_XL-Strata` | [`qwen38-flash-next-strata-g4.md`](references/qwen38-flash-next-strata-g4.md) |
+| `qwen38-huihui-v2`（llama.cpp · Q4 基线） | `Huihui-Qwen3.8-Flash-Next-abliterated-v2-UD-Q4_K_XL` | [`qwen38-flash-next-huihui-v2-g4.md`](references/qwen38-flash-next-huihui-v2-g4.md) |
 | `gemma4-31b` | `Gemma-4-31B-it-ARA-Heretic-Q8_0` | [`gemma4-31b-g4.md`](references/gemma4-31b-g4.md) |
 | `qwen38-27b-rvn` | `Qwen3.8-27B-RVN-Heretic-BF16` | [`qwen38-27b-rvn-g4.md`](references/qwen38-27b-rvn-g4.md) |
 | `glm53-flash` | `GLM-5.3-Flash-Uncensored-GSQ-RCO-Q4` | [`glm53-flash-g4.md`](references/glm53-flash-g4.md) |
@@ -175,7 +179,7 @@ Colab-yoga 起模型用的是本仓库导出的无头首格 `colab_kernel_runner
 
 归档：`qwen38-fn`、`qwen38-fn-nl`、`qwen35-122b`、`nemotron-120b`、`gemma4-31b-ortenzya`。
 
-内核运行 llama.cpp b12973（CUDA 12.8）和 Tailscale 1.106.3。启动时用 `llama-dist/.cpp-tag` 核对缓存中的 llama.cpp 版本。配置本机 MCP 桥时，额外传入 `--ui-mcp-proxy-allow-private-urls` 以访问桥的回环地址。
+内核同时支持 `llama.cpp b13665`（CUDA 12.8，含 `--moe-cache-fit` 原生专家缓存）与 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` CUDA 13/12.8 + `DFlash2`，缓存于 `/content/strata-dist/`）以及 Tailscale 1.106.3。启动时用 `llama-dist/.cpp-tag` 或 `/content/strata-dist/.strata-tag` 核对缓存版本，并把 `:8081` 进程组写入 `/content/.llm_8081.pgid` 供热切换与 Colab-yoga 统一停机。配置本机 MCP 桥时，llama.cpp 传入 `--ui-mcp-proxy-allow-private-urls`，Strata 写入 `trusted_origins` 与 `mcp_servers`（令牌仅在 VM 运行时读取，不写入 notebook 或 runners）。
 
 ### 用链接添加（首选，不改代码）
 

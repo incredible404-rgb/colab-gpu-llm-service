@@ -804,13 +804,21 @@ def _cmd_launch(slug: str, gpu: str, idle_min: int, state: dict, skip_preflight:
         try:
             response = requests.get(health, timeout=10)
             if response.status_code == 200:
-                info['exec_start_to_health'] = time.monotonic() - t0
-                info['assign_to_health'] = time.monotonic() - t_assign
-                info['ready_epoch'] = time.time()
-                print('[colab_cli] ready %s exec_start_to_health=%.0fs assign_to_health=%.0fs wall=%s' % (
-                    health, info['exec_start_to_health'], info['assign_to_health'], time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
-                return 0
-            last = 'HTTP %s' % response.status_code
+                try:
+                    body = response.json()
+                except Exception:
+                    body = {}
+                if isinstance(body, dict) and body.get('loaded') is False:
+                    last = 'HTTP 200 (loaded=false)'
+                else:
+                    info['exec_start_to_health'] = time.monotonic() - t0
+                    info['assign_to_health'] = time.monotonic() - t_assign
+                    info['ready_epoch'] = time.time()
+                    print('[colab_cli] ready %s exec_start_to_health=%.0fs assign_to_health=%.0fs wall=%s' % (
+                        health, info['exec_start_to_health'], info['assign_to_health'], time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
+                    return 0
+            else:
+                last = 'HTTP %s' % response.status_code
         except Exception as err:
             last = str(err)
         time.sleep(5)

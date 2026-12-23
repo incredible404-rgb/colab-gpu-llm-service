@@ -20,8 +20,11 @@ CFG = {
     'local_tailscale_ip': '192.0.2.1',
 }
 
-ACTIVE_SLUGS = ['qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b',
-                'qwen4-35b-unbound']
+ACTIVE_SLUGS = [
+    'qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata', 'qwen38-huihui-v2-q5',
+    'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
+    'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b', 'qwen4-35b-unbound',
+]
 
 # Exact header from unsloth/Qwen4-35B-A3B-GGUF at the pinned revision.
 QWEN4_HEADER = r"""{%- set enable_thinking = enable_thinking | default(none) -%}
@@ -154,13 +157,77 @@ class NotebookTests(unittest.TestCase):
                           '--spec-draft-p-min', str(huihui['mtp_p_min'])])
 
     def test_the_service_address_may_reach_the_server(self):
-        # With --ui-mcp-proxy llama-server answers only localhost unless told otherwise (403 for the whole tailnet).
+        # With --ui-mcp-proxy llama-server answers only localhost unless told otherwise (403 for the whole tailnet);
+        # Strata requires trusted_origins so WebUI /settings and MCP tools work behind the Tailscale service.
         for slug, nb in self.nbs.items():
             with self.subTest(slug=slug):
-                args = self._server_args(nb)
-                self.assertEqual(args.count('--cors-origins'), 1)
-                origins = args[args.index('--cors-origins') + 1].split(',')
-                self.assertEqual(origins, ['http://qwen.example.ts.net:443', 'https://qwen.example.ts.net'])
+                if ck.MODELS[slug].get('engine') == 'strata':
+                    src = _cell(nb, 'persistent-setup')
+                    self.assertIn("'trusted_origins': [f'http://{SERVICE_FQDN}:443', f'https://{SERVICE_FQDN}', f'http://{SERVICE_FQDN}']", src)
+                    self.assertIn("'effort_position': 'start'", src)
+                    self.assertIn("'--compat-bf16'", src)
+                    self.assertIn('LLM_PGID_FILE', src)
+                    self.assertNotIn('LOCAL_MCP_TOKEN_VALUE', src)
+                else:
+                    args = self._server_args(nb)
+                    self.assertEqual(args.count('--cors-origins'), 1)
+                    origins = args[args.index('--cors-origins') + 1].split(',')
+                    self.assertEqual(origins, ['http://qwen.example.ts.net:443', 'https://qwen.example.ts.net'])
+
+    def test_strata_specs_and_q5_llamacpp_moe_cache_fit(self):
+        q5_llama = self._server_args(self.nbs['qwen38-huihui-v2-q5'])
+        self.assertIn('--moe-cache-fit', q5_llama)
+
+        for slug in ('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata', 'qwen38-huihui-v2-strata'):
+            spec = ck.MODELS[slug]
+            self.assertEqual(spec.get('engine'), 'strata')
+            self.assertEqual(spec.get('strata_drafter'), 'dflash2')
+            src = _cell(self.nbs[slug], 'persistent-setup')
+            self.assertIn('prepare_strata', src)
+            self.assertIn("body.get('loaded') is False", src)
+            self.assertIn('STRATA_DFLASH2_URL', src)
+        self.assertIn('--resident-budget-gib', ck.MODELS['qwen38-heretic2-q8-strata']['strata_args'])
+        self.assertEqual(ck.MODELS['qwen38-huihui-v2-q5-strata']['strata_env'].get('STRATA_MMQ_KQ'), '1')
+
+    def test_prepare_strata_requires_binaries_and_matching_tag(self):
+        src = _cell(self.nbs['qwen38-huihui-v2-q5-strata'], 'persistent-setup')
+        tree = ast.parse(src)
+        funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in ('_strata_paths', '_driver_ge', 'prepare_strata')}
+        consts = '\n'.join(line for line in src.splitlines()
+                           if line.startswith(('STRATA_TAG = ', 'STRATA_CONTROL_URL = ',
+                                               'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
+                                               'STRATA_DFLASH2_URL = ')))
+        spec = _runtime_spec(src)
+        with tempfile.TemporaryDirectory() as td:
+            sdist = Path(td) / 'strata-dist'
+            sdist.mkdir()
+
+            def fake_sh(_cmd):
+                (sdist / 'control' / 'c' / 'serve').mkdir(parents=True, exist_ok=True)
+                (sdist / 'control' / 'c' / 'serve' / 'server.py').write_text('', encoding='utf-8')
+                (sdist / 'control' / 'c' / 'python' / 'bin').mkdir(parents=True, exist_ok=True)
+                (sdist / 'control' / 'c' / 'python' / 'bin' / 'python3').write_text('', encoding='utf-8')
+                (sdist / 'engine' / 'e').mkdir(parents=True, exist_ok=True)
+                eng = sdist / 'engine' / 'e' / 'strata'
+                eng.write_text('', encoding='utf-8')
+                (sdist / 'drafters').mkdir(parents=True, exist_ok=True)
+                (sdist / 'drafters' / 'dflash2.pack').write_text('', encoding='utf-8')
+
+            sh = mock.Mock(side_effect=fake_sh)
+            fake_sub = mock.Mock()
+            fake_sub.getoutput.return_value = '580.82.07'
+            fake_os = mock.Mock(access=lambda p, m: Path(p).is_file())
+            ns = {'STRATA_DIST': sdist, 'SPEC': spec, 'Path': Path, 'shutil': shutil,
+                  'sh': sh, 'subprocess': fake_sub, 'os': fake_os, 'print': mock.Mock()}
+            exec(consts + '\n' + '\n'.join(funcs.values()), ns)
+            ns['prepare_strata']()
+            self.assertEqual(sh.call_count, 2)  # control+engine tar, then dflash2 pack
+            self.assertIn('cuda13', sh.call_args_list[0].args[0])
+            self.assertEqual((sdist / '.strata-tag').read_text(encoding='utf-8'), ck.STRATA_TAG)
+            # Second call with matching tag & files is a no-op
+            ns['prepare_strata']()
+            self.assertEqual(sh.call_count, 2)
 
     def test_mcp_private_urls_require_local_bridge(self):
         spec = ck.MODELS['qwen4-35b-a3b']
@@ -176,7 +243,7 @@ class NotebookTests(unittest.TestCase):
         setup = '\n'.join(line for line in src.splitlines() if line.startswith(('CPP_TAG = ', 'CPP_URL = ')))
         prepare_fn = next(node for node in ast.parse(src).body
                           if isinstance(node, ast.FunctionDef) and node.name == 'prepare_llama_cpp')
-        for cached_binary, cached_tag in ((True, 'b12973'), (True, 'b12032'), (True, None), (False, 'b12973')):
+        for cached_binary, cached_tag in ((True, ck.CPP_TAG), (True, 'b12032'), (True, None), (False, ck.CPP_TAG)):
             with self.subTest(binary=cached_binary, tag=cached_tag), tempfile.TemporaryDirectory() as td:
                 dist = Path(td) / 'llama-dist'
                 dist.mkdir()
@@ -194,17 +261,17 @@ class NotebookTests(unittest.TestCase):
                 sh = mock.Mock(side_effect=extract)
                 ns = {'DIST': dist, 'shutil': shutil, 'sh': sh, 'print': mock.Mock()}
                 exec(setup + '\n' + ast.get_source_segment(src, prepare_fn), ns)
-                self.assertEqual(ns['CPP_TAG'], 'b12973')
+                self.assertEqual(ns['CPP_TAG'], ck.CPP_TAG)
                 ns['prepare_llama_cpp']()
                 self.assertTrue(binary.exists())
-                if cached_binary and cached_tag == 'b12973':
+                if cached_binary and cached_tag == ck.CPP_TAG:
                     sh.assert_not_called()
                 else:
                     sh.assert_called_once()
                     cmd = sh.call_args.args[0]
-                    self.assertIn('llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
-                    self.assertIn('cudart-llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
-                    self.assertEqual(stamp.read_text(encoding='utf-8'), 'b12973')
+                    self.assertIn(f'llama-{ck.CPP_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
+                    self.assertIn(f'cudart-llama-{ck.CPP_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
+                    self.assertEqual(stamp.read_text(encoding='utf-8'), ck.CPP_TAG)
 
     def test_qwen4_effort_template(self):
         src = _cell(self.nbs['qwen4-35b-a3b'], 'persistent-setup')
@@ -356,7 +423,9 @@ class MagpieSyncTests(unittest.TestCase):
             told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
             self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
         self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
-                         dict.fromkeys(('qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
+                         dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
+                                        'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
+                                        'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
         self.assertEqual(len(replace), len(set(replace)))
 
 
