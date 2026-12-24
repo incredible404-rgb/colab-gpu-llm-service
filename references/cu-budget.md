@@ -23,7 +23,7 @@ Colab 的可用 GPU、每小时 CU 消耗和套餐额度会变化。估算前先
 200 CU 约可用 35 次一小时会话
 ```
 
-## 本仓库的 G4 费率（向用户确认花钱时要报的数）
+## 本仓库的 G4 费率
 
 G4（RTX PRO 6000 96GB）实测约 **10 CU/小时**：[v1.0.1 启动记录](https://github.com/incredible404-rgb/colab-gpu-llm-service/blob/v1.0.1/debug-runs/2026-11-07-start.log) 与 [v1.0.1 心跳启动记录](https://github.com/incredible404-rgb/colab-gpu-llm-service/blob/v1.0.1/debug-runs/2026-11-07-g4-kernel-beat-start.log) 的 `start OK` 行都是 `rate 10.05 CU/h`。冷启动实测 111～140 秒（同两份日志的 `start OK in 111s` / `140s`，模型 `qwen38-fn`），换更大或更慢下载的权重会更久，这段同样计费。
 
@@ -32,7 +32,7 @@ G4（RTX PRO 6000 96GB）实测约 **10 CU/小时**：[v1.0.1 启动记录](http
 用 2 小时   ≈ 20～23 CU
 ```
 
-费率会变，开机前先 `python -X utf8 scripts/colab_cli.py status` 取当日实时值与余额，以 Colab 页面为准。确认时一并说明：没人用就停，保活进程 45 分钟无推理流量会自动 `colab stop`。
+费率会变，可用 `python -X utf8 scripts/colab_cli.py status` 查当前余额与活动速率，以 Colab 页面为准。没人用就停，保活进程 45 分钟无推理流量会自动 `colab stop`。
 
 ## 重要区别
 

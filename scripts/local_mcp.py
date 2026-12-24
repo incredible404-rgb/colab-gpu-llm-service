@@ -30,6 +30,7 @@ SERVER = Path(__file__).with_name('local_mcp.mjs')
 DEFAULT_PORT = 3426
 READY_TIMEOUT = 8.0  # a launcher may not report success before the port answers
 STOP_TIMEOUT = 5.0
+STATUS_PROBE_TIMEOUT = 1.0  # an unbound loopback port takes all of it; Colab-yoga takes the answer for whether a start worked
 TOKEN_BYTES = 32
 
 _HOST = '127.0.0.1'
@@ -508,7 +509,7 @@ def status() -> dict:
     """Read-only report: whether the bridge serves, where its config is, never the token."""
     result = {'ok': True, 'running': False, 'url': url(), 'token_file': str(config_path()),
               'config_exists': config_path().is_file()}
-    health = probe()
+    health = probe(timeout=STATUS_PROBE_TIMEOUT)
     if health is None:
         return result
     if health.get('server') != 'local_mcp':
@@ -516,7 +517,7 @@ def status() -> dict:
         return result
     config = load_config()
     token = config.get('token') if isinstance(config.get('token'), str) else ''
-    running = probe(token) if token else health
+    running = probe(token, timeout=STATUS_PROBE_TIMEOUT) if token else health
     result.update({'running': True, 'pid': (running or health).get('pid'),
                    'cwd': (running or {}).get('cwd')})
     return result

@@ -20,8 +20,11 @@ CFG = {
     'local_tailscale_ip': '192.0.2.1',
 }
 
-ACTIVE_SLUGS = ['qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b',
-                'qwen4-35b-unbound']
+ACTIVE_SLUGS = [
+    'qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata', 'qwen38-huihui-v2-q5',
+    'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
+    'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash', 'qwen4-35b-a3b', 'qwen4-35b-unbound',
+]
 
 # Exact header from unsloth/Qwen4-35B-A3B-GGUF at the pinned revision.
 QWEN4_HEADER = r"""{%- set enable_thinking = enable_thinking | default(none) -%}
@@ -91,8 +94,13 @@ class RegistryTests(unittest.TestCase):
 
 
 class NotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with ck._build_cache_scope():
+            cls._shared_nbs = {slug: ck.build_notebook_dict(spec, CFG) for slug, spec in ck.MODELS.items()}
+
     def setUp(self):
-        self.nbs = {slug: ck.build_notebook_dict(spec, CFG) for slug, spec in ck.MODELS.items()}
+        self.nbs = self._shared_nbs
 
     def test_cells_parse_and_prod_path_clean(self):
         for nb in self.nbs.values():
@@ -154,13 +162,164 @@ class NotebookTests(unittest.TestCase):
                           '--spec-draft-p-min', str(huihui['mtp_p_min'])])
 
     def test_the_service_address_may_reach_the_server(self):
-        # With --ui-mcp-proxy llama-server answers only localhost unless told otherwise (403 for the whole tailnet).
+        # With --ui-mcp-proxy llama-server answers only localhost unless told otherwise (403 for the whole tailnet);
+        # Strata requires trusted_origins so WebUI /settings and MCP tools work behind the Tailscale service.
         for slug, nb in self.nbs.items():
             with self.subTest(slug=slug):
-                args = self._server_args(nb)
-                self.assertEqual(args.count('--cors-origins'), 1)
-                origins = args[args.index('--cors-origins') + 1].split(',')
-                self.assertEqual(origins, ['http://qwen.example.ts.net:443', 'https://qwen.example.ts.net'])
+                if ck.MODELS[slug].get('engine') == 'strata':
+                    src = _cell(nb, 'persistent-setup')
+                    self.assertIn("'trusted_origins': [f'http://{SERVICE_FQDN}:443', f'https://{SERVICE_FQDN}', f'http://{SERVICE_FQDN}']", src)
+                    self.assertIn("'effort_position': 'start'", src)
+                    self.assertIn("'--compat-bf16'", src)
+                    self.assertIn('LLM_PGID_FILE', src)
+                    self.assertNotIn('LOCAL_MCP_TOKEN_VALUE', src)
+                else:
+                    args = self._server_args(nb)
+                    self.assertEqual(args.count('--cors-origins'), 1)
+                    origins = args[args.index('--cors-origins') + 1].split(',')
+                    self.assertEqual(origins, ['http://qwen.example.ts.net:443', 'https://qwen.example.ts.net'])
+
+    def test_strata_specs_and_q5_llamacpp_moe_cache_fit(self):
+        q5_llama = self._server_args(self.nbs['qwen38-huihui-v2-q5'])
+        self.assertIn('--moe-cache-fit', q5_llama)
+
+        for slug in ('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata', 'qwen38-huihui-v2-strata'):
+            spec = ck.MODELS[slug]
+            self.assertEqual(spec.get('engine'), 'strata')
+            self.assertEqual(spec.get('strata_drafter'), 'dflash2')
+            src = _cell(self.nbs[slug], 'persistent-setup')
+            self.assertIn('prepare_strata', src)
+            self.assertIn("body.get('loaded') is False", src)
+            self.assertIn('STRATA_DFLASH2_URL', src)
+            self.assertIn("if _strata_effort == 'xhigh':", src)
+            self.assertIn("'draft_model'", src)
+            self.assertIn("'allowed_hosts': [SERVICE_FQDN]", src)
+            self.assertIn("'--vision', '--vram-reserve-mib', '700'", src)
+        self.assertIn('--resident-budget-gib', ck.MODELS['qwen38-heretic2-q8-strata']['strata_args'])
+        self.assertEqual(ck.MODELS['qwen38-huihui-v2-q5-strata']['strata_env'].get('STRATA_MMQ_KQ'), '1')
+
+    def test_prepare_strata_requires_binaries_and_matching_tag(self):
+        src = _cell(self.nbs['qwen38-huihui-v2-q5-strata'], 'persistent-setup')
+        tree = ast.parse(src)
+        names = ('_unescape_mountinfo', '_has_colab_cgroup_escape', '_strata_paths',
+                 '_driver_ge', '_strata_cgroup_patch_source', '_ensure_strata_cgroup_patch', 'prepare_strata')
+        funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in names}
+        consts = '\n'.join(line for line in src.splitlines()
+                           if line.startswith(('STRATA_TAG = ', 'STRATA_ENGINE_RELEASE = ',
+                                               'STRATA_CGROUP_PATCH_ID = ', 'STRATA_CONTROL_URL = ',
+                                               'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
+                                               'STRATA_DFLASH2_URL = ')))
+        spec = _runtime_spec(src)
+        with tempfile.TemporaryDirectory() as td:
+            sdist = Path(td) / 'strata-dist'
+            sdist.mkdir()
+
+            def fake_sh(_cmd):
+                (sdist / 'control' / 'c' / 'serve').mkdir(parents=True, exist_ok=True)
+                (sdist / 'control' / 'c' / 'serve' / 'server.py').write_text('', encoding='utf-8')
+                (sdist / 'control' / 'c' / 'python' / 'bin').mkdir(parents=True, exist_ok=True)
+                (sdist / 'control' / 'c' / 'python' / 'bin' / 'python3').write_text('', encoding='utf-8')
+                (sdist / 'engine' / 'e').mkdir(parents=True, exist_ok=True)
+                eng = sdist / 'engine' / 'e' / 'strata'
+                eng.write_text('', encoding='utf-8')
+                (sdist / 'drafters').mkdir(parents=True, exist_ok=True)
+                (sdist / 'drafters' / 'dflash2.pack').write_text('', encoding='utf-8')
+
+            sh = mock.Mock(side_effect=fake_sh)
+            fake_sub = mock.Mock()
+            fake_sub.getoutput.return_value = '580.82.07'
+            fake_os = mock.Mock(access=lambda p, m: Path(p).is_file())
+            ns = {'STRATA_DIST': sdist, 'SPEC': spec, 'Path': Path, 'shutil': shutil,
+                  'sh': sh, 'subprocess': fake_sub, 'os': fake_os, 'print': mock.Mock()}
+            exec(consts + '\n' + '\n'.join(funcs.values()), ns)
+            ns['prepare_strata']()
+            self.assertEqual(sh.call_count, 2)  # control+engine tar, then dflash2 pack
+            self.assertIn('cuda13', sh.call_args_list[0].args[0])
+            self.assertEqual((sdist / '.strata-tag').read_text(encoding='utf-8'), ck.STRATA_TAG)
+            # Second call with matching tag & files is a no-op
+            ns['prepare_strata']()
+            self.assertEqual(sh.call_count, 2)
+
+    def test_strata_colab_cgroup_escape_and_ple_io_gating(self):
+        src = _cell(self.nbs['qwen38-heretic2-q8-strata'], 'persistent-setup')
+        self.assertIn("if (_has_colab_cgroup_escape()", src)
+        self.assertIn("and '--resident-budget-gib' in _strata_args", src)
+        self.assertIn("and '--ple-io' not in _strata_args", src)
+        self.assertIn("_strata_args += ['--ple-io', 'anon']", src)
+        # Q4/Q5 Strata presets do not pass --resident-budget-gib so never trigger patch or --ple-io anon
+        self.assertNotIn('--resident-budget-gib', ck.MODELS['qwen38-huihui-v2-strata']['strata_args'])
+        self.assertNotIn('--resident-budget-gib', ck.MODELS['qwen38-huihui-v2-q5-strata']['strata_args'])
+        tree = ast.parse(src)
+        names = ('_unescape_mountinfo', '_has_colab_cgroup_escape', '_strata_cgroup_patch_source',
+                 '_strata_paths', '_ensure_strata_cgroup_patch', 'prepare_strata')
+        funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
+                 if isinstance(node, ast.FunctionDef) and node.name in names}
+        consts = '\n'.join(line for line in src.splitlines()
+                           if line.startswith(('STRATA_TAG = ', 'STRATA_ENGINE_RELEASE = ',
+                                               'STRATA_CGROUP_PATCH_ID = ', 'STRATA_CONTROL_URL = ',
+                                               'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
+                                               'STRATA_DFLASH2_URL = ')))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cg_root = root / 'sys_cg'
+            colab_mp = root / 'colab dir' / 'jupyter-children'
+            cg_root.mkdir()
+            colab_mp.mkdir(parents=True)
+            cg_file = root / 'cgroup'
+            mi_file = root / 'mountinfo'
+            ns = {'Path': Path, 'os': mock.Mock(access=lambda p, m: Path(p).is_file()), 'shutil': shutil, 'sh': mock.Mock(),
+                  'subprocess': mock.Mock(), 'print': mock.Mock(),
+                  'STRATA_DIST': root / 'strata-dist', 'SPEC': _runtime_spec(src)}
+            exec(consts + '\n' + '\n'.join(funcs.values()), ns)
+            esc_mp = colab_mp.as_posix().replace(' ', '\\040')
+            cg_file.write_text('0::/../../jupyter-children\n', encoding='utf-8')
+            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            mi_file.write_text(
+                f'1069 1068 0:27 / {cg_root.as_posix()} ro - cgroup2 cgroup rw\n'
+                f'1080 1074 0:27 /../../jupyter-children {esc_mp} ro - cgroup2 cgroup2 rw\n',
+                encoding='utf-8',
+            )
+            self.assertTrue(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            cg_file.write_text('0::/../../jupyter-children2\n', encoding='utf-8')
+            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            cg_file.write_text('0::/box\n', encoding='utf-8')
+            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
+            # Hot-switch: cached unpatched STRATA_DIST still invokes _ensure_strata_cgroup_patch()
+            sdist = root / 'strata-dist'
+            (sdist / 'control' / 'c' / 'serve').mkdir(parents=True)
+            (sdist / 'control' / 'c' / 'serve' / 'server.py').write_text('', encoding='utf-8')
+            (sdist / 'control' / 'c' / 'python' / 'bin').mkdir(parents=True)
+            (sdist / 'control' / 'c' / 'python' / 'bin' / 'python3').write_text('', encoding='utf-8')
+            (sdist / 'engine' / 'e').mkdir(parents=True)
+            (sdist / 'engine' / 'e' / 'strata').write_text('', encoding='utf-8')
+            (sdist / 'drafters').mkdir(parents=True)
+            (sdist / 'drafters' / 'd.pack').write_text('', encoding='utf-8')
+            (sdist / '.strata-tag').write_text(ck.STRATA_TAG, encoding='utf-8')
+            called = mock.Mock()
+            ns['_ensure_strata_cgroup_patch'] = called
+            ns['os'] = mock.Mock(access=lambda p, m: Path(p).is_file())
+            ns['prepare_strata']()
+            called.assert_called_once()
+            # Verify patch anchor applies cleanly to the upstream v0.2.39 snippet
+            sample = (
+                '#include "strata/core/conversation_memory.hpp"\n'
+                '        auto path = (root / line.substr(4)).lexically_normal();\n'
+                '        if (path.string().rfind(root.string(), 0) != 0) { m.why = "the process\'s cgroup path leaves the cgroup mount"; return false; }\n'
+                '        // #5196: a process whose "0::" path is not in this mount (a container without a cgroup namespace of its own: its\n'
+                '        // /proc/self/cgroup names the host\'s path, while /sys/fs/cgroup is its own group) - the mount\'s root is that group.\n'
+                '        // On a real v2 host the root has no memory.max and imposes nothing, so MemAvailable alone applies then.\n'
+                '        if (!std::filesystem::is_directory(path)) path = root;\n'
+                '        v2 = true;\n'
+                '        while (path.string().rfind(root.string(), 0) == 0) {\n'
+                '            if (path == root) break;\n'
+                '        }\n'
+                '    if (!v2 && !v1_path.empty()) {\n'
+            )
+            patched = ns['_strata_cgroup_patch_source'](sample)
+            self.assertIn('std::filesystem::path walk_root = root;', patched)
+            self.assertIn('if (path == walk_root || path.parent_path() == path) break;', patched)
+            self.assertNotIn('if (path == root) break;', patched)
 
     def test_mcp_private_urls_require_local_bridge(self):
         spec = ck.MODELS['qwen4-35b-a3b']
@@ -176,7 +335,7 @@ class NotebookTests(unittest.TestCase):
         setup = '\n'.join(line for line in src.splitlines() if line.startswith(('CPP_TAG = ', 'CPP_URL = ')))
         prepare_fn = next(node for node in ast.parse(src).body
                           if isinstance(node, ast.FunctionDef) and node.name == 'prepare_llama_cpp')
-        for cached_binary, cached_tag in ((True, 'b12973'), (True, 'b12032'), (True, None), (False, 'b12973')):
+        for cached_binary, cached_tag in ((True, ck.CPP_TAG), (True, 'b12032'), (True, None), (False, ck.CPP_TAG)):
             with self.subTest(binary=cached_binary, tag=cached_tag), tempfile.TemporaryDirectory() as td:
                 dist = Path(td) / 'llama-dist'
                 dist.mkdir()
@@ -194,17 +353,17 @@ class NotebookTests(unittest.TestCase):
                 sh = mock.Mock(side_effect=extract)
                 ns = {'DIST': dist, 'shutil': shutil, 'sh': sh, 'print': mock.Mock()}
                 exec(setup + '\n' + ast.get_source_segment(src, prepare_fn), ns)
-                self.assertEqual(ns['CPP_TAG'], 'b12973')
+                self.assertEqual(ns['CPP_TAG'], ck.CPP_TAG)
                 ns['prepare_llama_cpp']()
                 self.assertTrue(binary.exists())
-                if cached_binary and cached_tag == 'b12973':
+                if cached_binary and cached_tag == ck.CPP_TAG:
                     sh.assert_not_called()
                 else:
                     sh.assert_called_once()
                     cmd = sh.call_args.args[0]
-                    self.assertIn('llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
-                    self.assertIn('cudart-llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
-                    self.assertEqual(stamp.read_text(encoding='utf-8'), 'b12973')
+                    self.assertIn(f'llama-{ck.CPP_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
+                    self.assertIn(f'cudart-llama-{ck.CPP_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz', cmd)
+                    self.assertEqual(stamp.read_text(encoding='utf-8'), ck.CPP_TAG)
 
     def test_qwen4_effort_template(self):
         src = _cell(self.nbs['qwen4-35b-a3b'], 'persistent-setup')
@@ -320,6 +479,142 @@ class NotebookTests(unittest.TestCase):
             for gone in ('Qwopus', 'Nemotron', 'Ortenzya'):
                 self.assertNotIn(gone, blob)
 
+    def test_generator_dedup_and_no_cross_run_cache_leak(self):
+        spec = ck.MODELS['qwen4-35b-a3b']
+        with mock.patch.object(ck, 'build_notebook_dict', side_effect=AssertionError('switch must not build full notebooks')):
+            sw = ck.build_switch_code(spec, CFG)
+        self.assertIn('SWITCH = ', sw)
+        self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
+
+        with mock.patch.object(ck, '_assert_prod_startup', wraps=ck._assert_prod_startup) as check_prod, \
+                tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            with ck._build_cache_scope():
+                for other in ck.MODELS.values():
+                    ck.build_notebook_dict(other, CFG)
+                ck.export_yoga_runners(CFG, Path(td) / 'runners.json')
+        self.assertEqual(check_prod.call_count, len(ck.MODELS))
+        self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
+
+        cfg_b = {**CFG, 'tailnet_fqdn': 'qwen.other.ts.net', 'local_tailscale_ip': ''}
+        nb_a = ck.build_notebook_dict(spec, CFG, with_switch=False)
+        nb_b = ck.build_notebook_dict(spec, cfg_b, with_switch=False)
+        self.assertIn('qwen.example.ts.net', _cell(nb_a, 'persistent-setup'))
+        self.assertIn('qwen.other.ts.net', _cell(nb_b, 'persistent-setup'))
+        self.assertIn('LOCAL_MCP_IP = ""', _cell(nb_b, 'persistent-setup'))
+
+        # Two sets of keys in one run, as when private and sanitized notebooks are written together.
+        one, two = ({**CFG, 'api_key': f'api-key-{n}', 'ts_client_secret': f'ts-secret-{n}'} for n in ('one', 'two'))
+        with ck._build_cache_scope():
+            for config, other in ((one, two), (two, one)):
+                nb = ck.build_notebook_dict(spec, config)
+                for cell in ('persistent-setup', 'hot-switch'):
+                    for key in ('api_key', 'ts_client_secret'):
+                        self.assertIn(config[key], _cell(nb, cell))
+                        self.assertNotIn(other[key], _cell(nb, cell))
+
+    def test_strata_keeps_the_files_its_image_encoder_reads_again(self):
+        for slug, spec in ck.MODELS.items():
+            tree = ast.parse(_cell(self.nbs[slug], 'persistent-setup'))
+            picks = next(n for n in tree.body if isinstance(n, ast.Assign)
+                         and getattr(n.targets[0], 'id', '') == 'release_candidates')
+
+            class OnRamDisk:
+                name = 'shard.gguf'
+                exists = resolve = lambda self: '/dev/shm/x/shard.gguf'
+            scope = {'FILES': [{'size': 1}], 'SPEC': {'engine': spec.get('engine')}, 'release_keep': set(),
+                     'TMPFS_PREFIXES': ('/dev/shm/',), '_local_path': lambda f: OnRamDisk()}
+            exec(compile(ast.Module([picks], []), slug, 'exec'), scope)
+            self.assertEqual(bool(scope['release_candidates']), spec.get('engine') != 'strata', slug)
+
+    def test_bg_finish_non_daemon_waits_in_script_and_mcp_stays_daemon(self):
+        import sys as _sys
+        for slug, nb in self.nbs.items():
+            src = _cell(nb, 'persistent-setup')
+            tree = ast.parse(src)
+            thread_calls = []
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == 'Thread'):
+                    kw = {k.arg: ast.unparse(k.value) for k in node.keywords}
+                    thread_calls.append((kw.get('target'), kw.get('daemon')))
+            self.assertEqual(
+                sorted(thread_calls),
+                sorted([('_pipe', 'True'), ('_pipe', 'True'), ('_start_mcp_bridge', 'True'), ('_bg_finish', 'False')]),
+                f'unexpected thread daemon flags in {slug}',
+            )
+            self.assertIn('bg_executor.shutdown(wait=False)', src)
+            self.assertIn('time.sleep(2 if DEBUG_VERIFY else 0.1)', src)
+            self.assertNotIn('time.sleep(2 if DEBUG_VERIFY else 0.5)', src)
+
+        # Real `python -u -c` boundary test: banner prints first, script waits for _bg_finish,
+        # exits cleanly despite daemon MCP accept loop, and terminates promptly on SIGTERM/terminate.
+        src = _cell(self.nbs['qwen4-35b-a3b'], 'persistent-setup')
+        tree = ast.parse(src)
+        if_debug = next(n for n in tree.body if isinstance(n, ast.If)
+                        and isinstance(n.test, ast.Name) and n.test.id == 'DEBUG_VERIFY')
+        else_src = '\n'.join(ast.get_source_segment(src, s) for s in if_debug.orelse)
+        banner_lines = [l for l in src.splitlines() if '总启动耗时' in l]
+        self.assertTrue(banner_lines)
+        script = (
+            "import concurrent.futures, os, threading, time\n"
+            "from pathlib import Path\n"
+            "DEBUG_VERIFY = False\n"
+            "server_just_started = True\n"
+            "t_boot = time.monotonic()\n"
+            "events = []\n"
+            "def _forever_mcp():\n"
+            "    while True:\n"
+            "        time.sleep(60)\n"
+            "bg_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)\n"
+            "fut_engine = bg_executor.submit(lambda: events.append('engine'))\n"
+            "def _ts():\n"
+            "    time.sleep(0.15)\n"
+            "    threading.Thread(target=_forever_mcp, daemon=True).start()\n"
+            "    events.append('ts')\n"
+            "fut_ts = bg_executor.submit(_ts)\n"
+            "def _warmup_cuda():\n"
+            "    time.sleep(0.1)\n"
+            "    events.append('warmup')\n"
+            "def release_gpu_only_copies():\n"
+            "    events.append('release')\n"
+            "    Path(os.environ['MARKER']).write_text(','.join(events), encoding='utf-8')\n"
+            + else_src + "\n"
+            + banner_lines[0] + "\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td) / 'done.txt'
+            env = {**__import__('os').environ, 'MARKER': str(marker), 'PYTHONIOENCODING': 'utf-8'}  # as Colab-yoga's server sets it
+            kw = {'creationflags': 0x08000000} if hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
+            proc = subprocess.run([_sys.executable, '-u', '-c', script], env=env,
+                                  capture_output=True, text=True, encoding='utf-8', timeout=10, **kw)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('总启动耗时', proc.stdout)
+            self.assertTrue(marker.exists(), 'standalone script exited before _bg_finish completed')
+            self.assertIn('warmup', marker.read_text(encoding='utf-8'))
+            self.assertIn('release', marker.read_text(encoding='utf-8'))
+
+            # Interruptibility: terminate while _bg_finish is busy; exits promptly without hanging.
+            slow_script = script.replace('time.sleep(0.1)', 'time.sleep(30)')
+            p2 = subprocess.Popen([_sys.executable, '-u', '-c', slow_script], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, encoding='utf-8', **kw)
+            try:
+                seen_banner = False
+                for line in p2.stdout:
+                    if '总启动耗时' in line:
+                        seen_banner = True
+                        break
+                self.assertTrue(seen_banner)
+                p2.terminate()
+                p2.wait(timeout=5)
+                self.assertNotEqual(p2.returncode, 0)
+            finally:
+                if p2.poll() is None:
+                    p2.kill()
+                    p2.wait(timeout=5)
+                if p2.stdout:
+                    p2.stdout.close()
+
 
 class MagpieSyncTests(unittest.TestCase):
     def test_sync_without_a_provider_is_skipped_before_any_magpie_call(self):
@@ -356,7 +651,9 @@ class MagpieSyncTests(unittest.TestCase):
             told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
             self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
         self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
-                         dict.fromkeys(('qwen38-huihui-v2', 'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
+                         dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
+                                        'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
+                                        'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
         self.assertEqual(len(replace), len(set(replace)))
 
 

@@ -147,6 +147,39 @@ class RunnersExportTests(unittest.TestCase):
             self.assertTrue(item['code'])
         self.assertIn('Colab-yoga runners', buf.getvalue())
 
+    def test_runners_only_exports_without_writing_notebooks_and_rejects_slugs(self):
+        slug = next(iter(ck.MODELS))
+        with mock.patch.object(sys, 'argv', ['colab_kernel.py', '--runners-only', slug]):
+            with self.assertRaises(SystemExit) as cm:
+                ck.main()
+        self.assertIn('--runners-only', str(cm.exception))
+        self.assertIn(slug, str(cm.exception))
+
+        with mock.patch.object(sys, 'argv', ['colab_kernel.py', '--runners-only', '--sanitized']):
+            with self.assertRaises(SystemExit) as cm:
+                ck.main()
+        self.assertIn('--sanitized', str(cm.exception))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            nb_dir = root / 'nb'
+            yoga_ro = root / 'yoga_ro'
+            yoga_all = root / 'yoga_all'
+            sources = {k: 'env' for k in ck.REQUIRED}
+            with mock.patch.object(sys, 'argv', ['colab_kernel.py', '--runners-only', '--no-sync-magpie',
+                                                '--output-dir', str(nb_dir)]), \
+                    mock.patch.dict(os.environ, {'COLAB_YOGA_DIR': str(yoga_ro)}), \
+                    mock.patch.object(ck, 'load_config', return_value=(dict(CFG), False, nb_dir, sources)), \
+                    mock.patch.object(ck, 'generate_one', side_effect=AssertionError('must not write notebooks')), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ck.main(), 0)
+            self.assertFalse(nb_dir.exists())
+            ro_bytes = (yoga_ro / 'colab_kernel_runners.json').read_bytes()
+            with mock.patch.dict(os.environ, {'COLAB_YOGA_DIR': str(yoga_all)}), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(ck.export_yoga_runners(dict(CFG)))
+            self.assertEqual(ro_bytes, (yoga_all / 'colab_kernel_runners.json').read_bytes())
+
 
 class ZeroConfigExportTests(unittest.TestCase):
     """Default export into %LOCALAPPDATA%/Colab-yoga; LOCALAPPDATA always points at a temp dir here."""

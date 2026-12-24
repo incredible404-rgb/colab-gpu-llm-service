@@ -16,7 +16,7 @@ The runtime is disposable and `/content` is wiped on every new session, so every
 | Piece | Problem it solves |
 |---|---|
 | **Primary:** Headless Colab CLI + 30 s kernel heartbeat (`colab_cli.py`, `colab_keepalive.py`) | Starts/stops G4 from the terminal with no browser tab; a 30 s `colab exec` heartbeat prevents CLI 0.7.5's 21–35 min idle reclamation, paired with a 45-min `/slots` idle auto-stop |
-| Production fast-boot kernel & post-load `tmpfs` reclamation (`colab_kernel.py`) | `DEBUG_VERIFY = False` skips startup probes, polls `/health` every 0.5 s, warms up in the background, and frees GPU-only `/dev/shm` shard copies after load to grow `--cache-ram` to 16–64 GiB |
+| Production fast-boot kernel & post-load `tmpfs` reclamation (`colab_kernel.py`) | `DEBUG_VERIFY = False` skips startup probes, polls `/health` every 0.1 s, prints the ready banner first, and finishes CUDA warmup, GPU-only `/dev/shm` shard reclamation (growing `--cache-ram` to 16–64 GiB) and Tailscale setup in a background thread that standalone runner scripts wait for before exiting |
 | DDR5 `tmpfs` RAM disk with 32-way direct writes | Colab's persistent disk caps writes at roughly 200-350 MiB/s; a 95 GB model would take minutes longer than it needs to |
 | `MAP_POPULATE` zero-copy mapping of the PLE table | Removes a second memory copy and page faults during inference |
 | `llama.cpp` MTP speculative decoding | Draft-head speculation tuned for code, tool calls and long-form writing |
@@ -65,13 +65,13 @@ flowchart LR
 
 ## Speculative decoding and sampling
 
-`llama.cpp b12973` enables speculative decoding with `--spec-type draft-mtp`. Qwen4-35B-A3B uses the BF16 MTP head embedded in the main GGUF, while external draft models load with `--model-draft`. The G4 notebook is tuned for code and long-horizon agent work: single 262,144-token slot, each model card's recommended sampling (no extra penalties or DRY), a 16 GiB prompt cache with slot persistence, and a 65,536-token output limit. To measure performance with your own prompts, run one cold request and two consecutive ones, then read `predicted_per_second` and the draft acceptance rate from the server log. [Qwen4-35B-A3B configuration and weights](references/qwen4-35b-a3b-g4.md)
+`llama.cpp b13665` (with `--moe-cache-fit` dynamic expert caching) enables speculative decoding with `--spec-type draft-mtp`; massive MoE models can also run on the built-in `Strata v0.2.40` (`control 0.1.92` + `engine 0.1.91` + `DFlash2`) backend, keeping hot experts in 96 GB VRAM and the rest in 176 GiB DDR5 RAM. Qwen4-35B-A3B uses the BF16 MTP head embedded in the main GGUF, while external draft models load with `--model-draft`. The G4 notebook is tuned for code and long-horizon agent work: single 262,144-token slot, each model card's recommended sampling (no extra penalties or DRY), a 16 GiB prompt cache with slot persistence, and a 65,536-token output limit. To measure performance with your own prompts, run one cold request and two consecutive ones, then read `predicted_per_second` and the draft acceptance rate from the server log. [Qwen3.8-Flash-Next Strata & high-bit configs](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B configuration and weights](references/qwen4-35b-a3b-g4.md)
 
 ## Private access with Tailscale Service
 
 The runtime joins your tailnet with a one-shot, ephemeral, `tag:colab` auth key minted from an OAuth client, then advertises `svc:qwen`. With `autoApprovers.services` in the ACL, no one has to log in or click Approve. The address stays `qwen.<YOUR_TAILNET>.ts.net` across runtimes. See [`references/tailscale-serve.md`](references/tailscale-serve.md) for the ACL snippet and the two classic failure modes (an interrupted cell kills the daemon; a missing `--statedir` breaks HTTPS).
 
-The service is only visible inside your tailnet, so the WebUI works without pasting a key. The runtime uses Tailscale 1.106.3. When the local MCP file bridge is configured, the kernel passes `--ui-mcp-proxy-allow-private-urls` so the b12973 WebUI proxy can reach the bridge's loopback address. If you ever expose the service through Funnel or any public endpoint, add `--api-key-file` first.
+The service is only visible inside your tailnet, so the WebUI works without pasting a key. The runtime uses Tailscale 1.106.3. When the local MCP file bridge is configured, llama.cpp passes `--ui-mcp-proxy-allow-private-urls` and Strata configures `trusted_origins` and `mcp_servers` so the WebUI proxy can reach the bridge's loopback address. If you ever expose the service through Funnel or any public endpoint, add `--api-key-file` first.
 
 ## Primary track: Headless start with the official Colab CLI + 30 s kernel heartbeat
 
@@ -88,7 +88,7 @@ python -X utf8 scripts/colab_cli.py status                # balance, burn rate, 
 python -X utf8 scripts/colab_cli.py stop   --all          # release all + auto-fallback to colab_sync --release-all if needed
 ```
 
-- **Model slugs:** active `qwen38-huihui-v2` (default), `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`; archived ones such as `qwen38-fn` and `qwen38-fn-nl` start by slug too. `python -X utf8 scripts/colab_kernel.py --list` is the source of truth.
+- **Model slugs:** active `qwen38-huihui-v2-q5-strata` (default · Strata), `qwen38-heretic2-q8-strata`, `qwen38-huihui-v2-q5`, `qwen38-huihui-v2-strata`, `qwen38-huihui-v2`, `gemma4-31b`, `qwen38-27b-rvn`, `glm53-flash`, `qwen4-35b-a3b`, `qwen4-35b-unbound`; archived ones such as `qwen38-fn` and `qwen38-fn-nl` start by slug too. `python -X utf8 scripts/colab_kernel.py --list` is the source of truth.
 - **Adding a model from a link:** `python -X utf8 scripts/add_model.py inspect <Hugging Face link>` lists whether the G4 holds each version and with how long a context, `add <link> [--choice <id>]` registers one and exports it (the recommended one by default), `remove <slug>` takes a model off the list (this project's own too: `list` shows the removed ones, `restore <slug>` puts one back). An added one is kept in `user_models.json`, which git ignores, and then starts by slug or loads from Colab-yoga, whose Manage window uses this script. It also follows the model cards to the original model, by which Colab-yoga puts the versions of one base model together. A chat template outside the adapted families is used as it is, without the four Chinese thinking levels.
 - **Automatic fallback on stop:** If `colab sessions` shows an unnamed `[?]` assignment (for example, a session started from a browser tab or an orphaned CLI assignment), `colab_cli.py stop --all` (only that form escalates to releasing the whole account; after stopping one name, `stop <slug>` releases only the assignments that showed as `[?]` in two listings in a row, one endpoint at a time, and verifies; it never touches a session that has a local name, Colab-yoga's included, and never calls `stop_all`) works through these in order of cost: (1) when Colab-yoga is installed, its bridge `stop_all` (official unassign per endpoint, no browser needed); (2) if anything is left, `colab_sync.py --release-all` from the fallback track, which force-releases via `/tun/m/unassign` and verifies `0 active / 0.00 CU/h` (needs a browser driver); (3) otherwise it prints a hint to end the sessions by hand in Colab's web UI (Runtime, Manage sessions).
 - CLI sessions cannot read Colab Secrets or mount Drive; the kernel downloads from pinned Hugging Face revisions and forwards a local `HF_TOKEN` when present. The active models use public weights and need no `HF_TOKEN`. G4 rejects `--high-mem`, and `colab exec` times out after 30 s unless `--timeout` is passed; the script handles both.
@@ -181,7 +181,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # release right after use; check
 
 `start` allocates the instance and downloads 100 GB-class weights, so it can block from minutes up to an hour: **do not wait for it in the foreground** (an agent tool call times out first). Run it in the background (`&` in Git Bash, `Start-Process` in PowerShell, or the agent tool's background mode) and watch the log for `[colab_cli] start OK` or `start FAILED`. If the four required fields are empty or still the `<YOUR_...>` placeholders from the example file, `start` exits before allocating anything and burns no CU; on failure the script releases the instance it created, but still verify `0 active` with `status`.
 
-A successful `start` prints `[colab_cli] start OK in <seconds>s`; afterwards `http://qwen.<YOUR_TAILNET>.ts.net:443/v1` is the OpenAI-compatible endpoint (requests carry `Authorization: Bearer <api_key>`, but the server does not check it, see the `api_key` row below) and the root path is the WebUI, both visible only inside your tailnet. Before `colab new`, `start` / `launch` run a local preflight (the colab CLI's `pythonw.exe`, Tailscale online on this PC, Tailscale OAuth credentials that can mint a token); if one fails they say why and exit without allocating, and `--skip-preflight` overrides it. `status` cannot show the burn rate before boot (0 with no active instance): quote about 10 CU/h in the confirmation, then read `rate` from the `start OK` line.
+A successful `start` prints `[colab_cli] start OK in <seconds>s`; afterwards `http://qwen.<YOUR_TAILNET>.ts.net:443/v1` is the OpenAI-compatible endpoint (requests carry `Authorization: Bearer <api_key>`, but the server does not check it, see the `api_key` row below) and the root path is the WebUI, both visible only inside your tailnet. Before `colab new`, `start` / `launch` run a local preflight (the colab CLI's `pythonw.exe`, Tailscale online on this PC, Tailscale OAuth credentials that can mint a token); if one fails they say why and exit without allocating, and `--skip-preflight` overrides it. `status` cannot show the burn rate before boot (0 with no active instance): G4 runs around 10 CU/h in past checks; read the actual `rate` from the `start OK` line after boot.
 
 ### `.secrets.json` fields
 
@@ -209,7 +209,7 @@ The `<YOUR_...>` values in the example file are placeholders, not usable values;
 | `PLAYWRITER_ENTRY` | Path of Playwriter's `dist/index.js`; default is the global npm prefix |
 | `HF_TOKEN` | Optional. Hugging Face token forwarded to the runtime for gated or rate-limited weights. All active models use public weights |
 | `COLAB_KEEPALIVE_BEAT` | `exec` makes each heartbeat start `colab exec` again (default: run in the daemon, falling back on failure) |
-| `COLAB_UPDATE_CHECK` | Set to `0` to turn the update notice off. By default `colab_cli.py` asks GitHub at most once a day for the version number of the latest release and prints one line on stderr (with the command to update) when there is a newer one; it only tells, nothing is pulled or changed |
+| `COLAB_UPDATE_CHECK` | Set to `0` to turn the update notice off. By default `colab_cli.py` (except `--help`) asks GitHub at most once a day for the version number of the latest release and prints one line on stderr (with the command to update) when there is a newer one; a fresh cache skips spawning `git` until the local clone changes; it only tells, nothing is pulled or changed |
 
 ### Command cheat sheet
 
@@ -224,6 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # option
 
 python -X utf8 scripts/colab_kernel.py --list             # active and archived models
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # HF pre-flight for a new model
+python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # export Colab-yoga runners only (no notebooks)
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # generate every active notebook and export the Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # fallback track: cloud ledger + current assignments
 python -X utf8 scripts/colab_meter.py stop --all          # fallback track: kill and print the two-track bill
@@ -242,7 +243,7 @@ Division of labour: new instance or new model -> this repo's `colab_cli.py start
 **Make Colab-yoga see this repo's models (runners, three fixed steps):**
 
 1. Install Colab-yoga to `%LOCALAPPDATA%\Programs\Colab-yoga`, or unzip the portable build anywhere; no environment variable is needed either way: runners go to Colab-yoga's per-user data folder `%LOCALAPPDATA%\Colab-yoga` (created if missing), and an older copy already in `%LOCALAPPDATA%\Programs\Colab-yoga` or in the `appDir` of `install.json` is refreshed too. The same folder gets `local_mcp_bridge.json` with the absolute path of this clone's `scripts/local_mcp.py`. Set `COLAB_YOGA_DIR` only to put them elsewhere (it wins).
-2. Run `python -X utf8 scripts/colab_kernel.py --all`; the output must contain a line `Exported Colab-yoga runners to: <path>`. `skipped exporting runners` means neither `LOCALAPPDATA` nor `COLAB_YOGA_DIR` is set and the install folder does not exist; `Refused to export Colab-yoga runners: missing ...` (exit code 1) means one of the four required values is unset, fix `.secrets.json` / the environment first, no runners with placeholders are written.
+2. Run `python -X utf8 scripts/colab_kernel.py --runners-only` (use `--all` only if you also want local private notebooks); the output must contain a line `Exported Colab-yoga runners to: <path>`. `skipped exporting runners` means neither `LOCALAPPDATA` nor `COLAB_YOGA_DIR` is set and the install folder does not exist; `Refused to export Colab-yoga runners: missing ...` (exit code 1) means one of the four required values is unset, fix `.secrets.json` / the environment first, no runners with placeholders are written.
 3. Re-run step 2 after editing `.secrets.json` (keys, tailnet, file-bridge IP, system prompt): the values inside the runners were baked in when it was generated. `colab_kernel_runners.json` holds real keys, never commit it.
 
 `colab_cli.py yoga ...` reports the expected install location when it cannot find the app, and `COLAB_YOGA_DIR` points it at a custom directory.
@@ -324,6 +325,7 @@ python -X utf8 check_local_mcp_bind.py
 | `scripts/make_g4_huihui_v2_notebook.py`, `make_31b_gemma4_notebook.py`, `make_27b_rvn_notebook.py`, `make_glm53_flash_notebook.py`, `make_qwen4_35b_notebook.py`, `make_qwen4_35b_unbound_notebook.py` | notebook generator entries for the active models |
 | `scripts/make_g4_fn_notebook.py`, `make_g4_fn_nl_notebook.py` | generator entries for the archived `qwen38-fn` / `qwen38-fn-nl` |
 | `scripts/bench_ab.py` | A/B benchmark against a running service (decode / recall / tools / compare) |
+| `scripts/bench_local.py` | offline local benchmark (export/build, CLI cold start, keep-alive cycle, optional `--tests`) in `common.py`-compatible JSON |
 | `scripts/colab_sync.py` | FALLBACK: push/run cells in Colab Web (BrowserMCP→Playwriter→PW), /tun/m release |
 | `scripts/colab_meter.py` | FALLBACK: zero-OAuth status / start / stop CLI with two-track CU bill |
 | `scripts/colab_pw.mjs` | Playwriter fallback backend (supports the __ANY__ tab mode) |

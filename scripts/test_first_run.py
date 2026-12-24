@@ -249,6 +249,10 @@ class StopLeftoverTests(unittest.TestCase):
 
 
 class KernelPortabilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._default_nb = ck.build_notebook_dict(ck.MODELS[SLUG], CFG)
+
     def test_positional_args_skips_the_output_dir_value(self):
         self.assertEqual(ck.positional_args([SLUG, '--output-dir', 'out']), [SLUG])
         self.assertEqual(ck.positional_args(['--output-dir', 'out', SLUG, '--sanitized']), [SLUG])
@@ -276,7 +280,7 @@ class KernelPortabilityTests(unittest.TestCase):
             self.assertNotIn('mcpServers', ui)
             self.assertIn('LOCAL_MCP_IP = ""', src)
             ast.parse(src)
-        ui, src = _ui_cfg(ck.build_notebook_dict(spec, CFG))
+        ui, src = _ui_cfg(self._default_nb)
         self.assertEqual(json.loads(ui['mcpServers'])[0]['name'], 'local_mcp')
         self.assertIn('LOCAL_MCP_IP = "192.0.2.1"', src)
 
@@ -293,13 +297,13 @@ class KernelPortabilityTests(unittest.TestCase):
 
     def test_system_prompt_is_empty_unless_configured(self):
         spec = ck.MODELS[SLUG]
-        ui, src = _ui_cfg(ck.build_notebook_dict(spec, CFG))
+        ui, src = _ui_cfg(self._default_nb)
         self.assertNotIn('systemMessage', ui)
         self.assertFalse(ui.get('showSystemMessage', False))
         ui, _ = _ui_cfg(ck.build_notebook_dict(spec, {**CFG, 'webui_system_prompt': 'be brief'}))
         self.assertEqual(ui['systemMessage'], 'be brief')
         self.assertTrue(ui['showSystemMessage'])
-        blob = json.dumps(ck.build_notebook_dict(spec, CFG), ensure_ascii=False)
+        blob = json.dumps(self._default_nb, ensure_ascii=False)
         self.assertNotIn('Colab\u521b\u4f5c', blob)
 
     def test_drive_mirror_is_opt_in(self):
@@ -351,6 +355,26 @@ class MagpieLauncherTests(unittest.TestCase):
         source = (Path(ck.__file__)).read_text(encoding='utf-8')
         for private in ('Program Files', '.local/bin/magpie', 'Colab\u521b\u4f5c'):
             self.assertNotIn(private, source)
+
+    def test_main_auto_syncs_magpie_when_configured_and_skips_when_disabled(self):
+        real_cfg = {k: 'real-val' for k in sc.FIELDS}
+        real_cfg['magpie_provider'] = 'qwen-colab'
+        real_sources = {k: '.secrets.json' for k in sc.FIELDS}
+
+        for argv, want_sync in (
+            (['colab_kernel.py', SLUG], True),
+            (['colab_kernel.py', SLUG, '--no-sync-magpie'], False),
+            (['colab_kernel.py', SLUG, '--sanitized'], False),
+        ):
+            with self.subTest(argv=argv):
+                synced = []
+                with mock.patch.object(sys, 'argv', argv), \
+                        mock.patch.object(ck, 'generate_one'), \
+                        mock.patch.object(ck, 'export_yoga_runners', return_value=True), \
+                        mock.patch.object(ck, 'load_config', return_value=(real_cfg, False, Path('.'), real_sources)), \
+                        mock.patch.object(ck, 'sync_magpie_models', side_effect=synced.append):
+                    self.assertEqual(ck.main(), 0)
+                self.assertEqual(synced, ['qwen-colab'] if want_sync else [])
 
 
 class YogaRunnersHintTests(unittest.TestCase):

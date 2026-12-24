@@ -25,19 +25,18 @@ the kernel's process group and is reaped when the cell is interrupted or that sh
 The notebook cell already starts llama-server and tailscaled with
 Popen(..., start_new_session=True, stdout/stderr to a log file, stdin DEVNULL), which is the
 setsid equivalent and survives `colab exec` returning. Do not wrap the cell in a second
-`python -u` process: with DEBUG_VERIFY = False the cell's warmup / Tailscale wait is a
-daemon thread, and that thread is killed if the interpreter exits. It stays alive only while
-the kernel process stays alive.
+`python -u` process here: the kernel runs the cell's warmup / Tailscale wait in the background and
+the cell returns at once. Run as a script (Colab-yoga does) the interpreter waits for that thread.
 
 `launch` sets LAUNCH_DETACHED=1 before the cell. colab_kernel.py honors it: immediately after
 `qwen_server = proc`, if LAUNCH_DETACHED is 1 the cell prints the llama-server pid and sets
 server_just_started, skipping the `while time.monotonic() - t0 < 600` local /health wait.
 Otherwise that loop is unchanged (browser runs). Either way the cell falls through to the
-production branch, which starts `_bg_finish` as a daemon thread and then ends. When detached,
+production branch, which starts `_bg_finish` as a non-daemon thread and then ends. When detached,
 that thread waits for local /health before CUDA warmup so a connection error cannot skip tmpfs
 release or the Tailscale future. Do not SystemExit before the thread is started, and do not
-change it to non-daemon: it lives only as long as the kernel process does. Tailscale's Popen
-already uses start_new_session=True.
+change it back to daemon: a script would then end before it. Tailscale's Popen already uses
+start_new_session=True.
 
 Colab Secrets and drive.mount() do not work in CLI sessions; the kernel downloads from pinned Hugging Face
 revisions and reads HF_TOKEN from the environment first, so a local HF_TOKEN is forwarded when present.
@@ -804,13 +803,21 @@ def _cmd_launch(slug: str, gpu: str, idle_min: int, state: dict, skip_preflight:
         try:
             response = requests.get(health, timeout=10)
             if response.status_code == 200:
-                info['exec_start_to_health'] = time.monotonic() - t0
-                info['assign_to_health'] = time.monotonic() - t_assign
-                info['ready_epoch'] = time.time()
-                print('[colab_cli] ready %s exec_start_to_health=%.0fs assign_to_health=%.0fs wall=%s' % (
-                    health, info['exec_start_to_health'], info['assign_to_health'], time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
-                return 0
-            last = 'HTTP %s' % response.status_code
+                try:
+                    body = response.json()
+                except Exception:
+                    body = {}
+                if isinstance(body, dict) and body.get('loaded') is False:
+                    last = 'HTTP 200 (loaded=false)'
+                else:
+                    info['exec_start_to_health'] = time.monotonic() - t0
+                    info['assign_to_health'] = time.monotonic() - t_assign
+                    info['ready_epoch'] = time.time()
+                    print('[colab_cli] ready %s exec_start_to_health=%.0fs assign_to_health=%.0fs wall=%s' % (
+                        health, info['exec_start_to_health'], info['assign_to_health'], time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
+                    return 0
+            else:
+                last = 'HTTP %s' % response.status_code
         except Exception as err:
             last = str(err)
         time.sleep(5)
@@ -1175,9 +1182,12 @@ def main(argv: list[str]):
 
 
 if __name__ == '__main__':
+    argv = sys.argv[1:]
+    skip_notice = not argv or argv[0] in ('-h', '--help')
     try:
-        code = main(sys.argv[1:]) or 0
+        code = main(argv) or 0
     finally:  # also after a command that ended with SystemExit
-        import update_notice
-        update_notice.show()
+        if not skip_notice:
+            import update_notice
+            update_notice.show()
     sys.exit(code)

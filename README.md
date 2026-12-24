@@ -16,7 +16,7 @@ Colab 运行时是一次性的，每次新会话都会清空 `/content`，因此
 | 组件 | 解决的问题 |
 |---|---|
 | **主力轨道：** 无头 Colab CLI + 30 秒内核心跳（`colab_cli.py`、`colab_keepalive.py`） | 在终端直接启停 G4，无需打开浏览器标签页；30 秒 `colab exec` 心跳防止 CLI 0.7.5 的 21–35 分钟闲置回收，配合 45 分钟 `/slots` 无推理自动关停 |
-| 生产级极速启动内核与加载后 `tmpfs` 内存回收（`colab_kernel.py`） | `DEBUG_VERIFY = False` 跳过启动探针，每 0.5 秒轮询 `/health`，后台异步预热，并在加载完成后释放仅驻留 GPU 的 `/dev/shm` 分片副本，将 `--cache-ram` 扩大至 16–64 GiB |
+| 生产级极速启动内核与加载后 `tmpfs` 内存回收（`colab_kernel.py`） | `DEBUG_VERIFY = False` 跳过启动探针，每 0.1 秒轮询 `/health`，先出就绪横幅并在后台完成预热、释放仅驻留 GPU 的 `/dev/shm` 分片副本（将 `--cache-ram` 扩大至 16–64 GiB）与 Tailscale 收尾（独立脚本模式下会等收尾完成再退出） |
 | DDR5 `tmpfs` 内存盘 + 32 路并发直写 | Colab 持久盘写入上限约 200–350 MiB/s；写一个 95 GB 的模型会平白多花好几分钟 |
 | PLE 嵌入表 `MAP_POPULATE` 零拷贝映射 | 消除推理期间的二次内存拷贝与缺页中断（page fault） |
 | `llama.cpp` MTP 投机解码 | 针对代码、工具调用与长文写作调优的 MTP 草稿头投机解码 |
@@ -65,13 +65,13 @@ flowchart LR
 
 ## 投机解码与采样参数
 
-`llama.cpp b12973` 以 `--spec-type draft-mtp` 启用投机解码。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
+`llama.cpp b13665`（含 `--moe-cache-fit` 动态专家缓存）以 `--spec-type draft-mtp` 启用投机解码；超大 MoE 模型还可通过原生集成的 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` + `DFlash2`）将热专家常驻 96 GB 显存、其余专家放入 176 GiB DDR5 内存。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen3.8-Flash-Next Strata 与高位宽配置](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
 
 ## Tailscale Service 私网固定入口
 
 运行时使用由 OAuth 客户端动态签发的单次、临时（ephemeral）、带 `tag:colab` 标签的认证密钥加入你的 Tailnet，并发布 `svc:qwen` 服务。在 Tailscale ACL 中配置 `autoApprovers.services` 后，全程无需人工登录或点击批准，跨运行时的访问地址始终固定为 `qwen.<YOUR_TAILNET>.ts.net`。ACL 配置片段与两种常见故障模式（中断单元格杀掉守护进程、漏传 `--statedir` 导致 HTTPS 失效）见 [`references/tailscale-serve.md`](references/tailscale-serve.md)。
 
-该服务仅在你的 Tailnet 私网内可见，因此打开 WebUI 无需粘贴 API Key。运行时使用 Tailscale 1.106.3。配置本机 MCP 文件桥时，内核会传入 `--ui-mcp-proxy-allow-private-urls`，让 b12973 的 WebUI 代理能连接桥的回环地址。若你需要通过 Funnel 或任何公网入口暴露服务，请务必先加上 `--api-key-file`。
+该服务仅在你的 Tailnet 私网内可见，因此打开 WebUI 无需粘贴 API Key。运行时使用 Tailscale 1.106.3。配置本机 MCP 文件桥时，llama.cpp 传入 `--ui-mcp-proxy-allow-private-urls`，Strata 写入 `trusted_origins` 与 `mcp_servers`，让 WebUI 代理能连接桥的回环地址。若你需要通过 Funnel 或任何公网入口暴露服务，请务必先加上 `--api-key-file`。
 
 ## 主力轨道：官方 Colab CLI 无头启动 + 30 秒内核心跳
 
@@ -88,7 +88,7 @@ python -X utf8 scripts/colab_cli.py status                # 查看余额、燃�
 python -X utf8 scripts/colab_cli.py stop   --all          # 释放全部实例；若残留无名会话则自动回退调用 colab_sync --release-all
 ```
 
-- **模型代号（slug）：** 现役 `qwen38-huihui-v2`（默认）、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
+- **模型代号（slug）：** 现役 `qwen38-huihui-v2-q5-strata`（默认 · Strata）、`qwen38-heretic2-q8-strata`、`qwen38-huihui-v2-q5`、`qwen38-huihui-v2-strata`、`qwen38-huihui-v2`、`gemma4-31b`、`qwen38-27b-rvn`、`glm53-flash`、`qwen4-35b-a3b`、`qwen4-35b-unbound`；归档 `qwen38-fn`、`qwen38-fn-nl` 等可按 slug 直接启动。清单以 `python -X utf8 scripts/colab_kernel.py --list` 为准。
 - **用链接添加模型：** `python -X utf8 scripts/add_model.py inspect <Hugging Face 链接>` 列出每个版本在 G4 上放不放得下、能用多长的上下文，`add <链接> [--choice <id>]` 登记并导出（不选就用推荐的版本），`remove <slug>` 从清单里移除（自带的模型也行，`list` 列出移除过的，`restore <slug>` 放回）。登记在被 git 忽略的 `user_models.json`，之后按 slug 启动，或在 Colab-yoga 里加载；Colab-yoga 的「管理」窗口用的就是它。它还会顺着模型卡找到最初的基模，Colab-yoga 据此把同一基模的版本归在一起。聊天模板不属于已适配的几族时原样使用，没有四档中文思考。
 - **停止时自动回退：** 若 `colab sessions` 显示存在无名 `[?]` 分配（例如从浏览器标签页启动的会话或孤立的 CLI 会话），`colab_cli.py stop --all`（只有它会这样升级成释放整个账号；`stop <slug>` 停完那一个名字后，只会把连续两次都显示为 `[?]` 的无名分配按 endpoint 逐个释放并核验，绝不动有本地名字的会话，包括 Colab-yoga 的，也不调用 `stop_all`）按成本从低到高依次处理：① 装了 Colab-yoga 时调它的 bridge `stop_all`（按 endpoint 调官方 unassign，不需要浏览器）；② 仍有残留则调后备轨道的 `colab_sync.py --release-all`，通过 `/tun/m/unassign` 强制释放并核验 `0 active / 0.00 CU/h`（需要浏览器驱动）；③ 还不行就打印提示，请到 Colab 网页“代码执行程序 → 管理会话”手动终止。
 - CLI 会话无法读取 Colab Secrets 或挂载 Google Drive；内核直接从锁定的 Hugging Face commit 下载权重，并在本地存在 `HF_TOKEN` 时自动转发；现役模型都是公开权重，不需要 `HF_TOKEN`。此外 G4 不接受 `--high-mem` 参数，且 `colab exec` 默认 30 秒超时（需显式传 `--timeout`），脚本已内置处理这两项细节。
@@ -181,7 +181,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 
 `start` 要分配实例、下载百 GB 级权重，可能阻塞数分钟到一小时，**不要在前台等**（会被 agent 工具的单次调用超时打断）：放后台（Git Bash 用 `&`，PowerShell 用 `Start-Process`，agent 工具用它的后台运行），盯日志里的 `[colab_cli] start OK` 或 `start FAILED`。`.secrets.json` 必填四项为空或仍是示例里的 `<YOUR_...>` 时，`start` 在分配之前就退出，不会烧 CU；失败时脚本会自动释放它创建的实例，仍请用 `status` 核验 `0 active`。
 
-`start` 成功后会输出 `[colab_cli] start OK in <秒>s`；之后 `http://qwen.<YOUR_TAILNET>.ts.net:443/v1` 是 OpenAI 兼容端点（请求里带 `Authorization: Bearer <api_key>`，但服务端不校验，见下表 `api_key` 一行），根路径是 WebUI，二者仅 tailnet 内可见。`start` / `launch` 在 `colab new` 之前会做本地预检（colab CLI 的 `pythonw.exe`、本机 Tailscale 在线、Tailscale OAuth 凭据能换到 token），不过就说明原因并退出、不开卡；确认无碍可加 `--skip-preflight`。开机前 `status` 读不到费率（无活动实例时为 0），确认话术按约 10 CU/h 报，开机后读 `start OK` 行里的 `rate`。
+`start` 成功后会输出 `[colab_cli] start OK in <秒>s`；之后 `http://qwen.<YOUR_TAILNET>.ts.net:443/v1` 是 OpenAI 兼容端点（请求里带 `Authorization: Bearer <api_key>`，但服务端不校验，见下表 `api_key` 一行），根路径是 WebUI，二者仅 tailnet 内可见。`start` / `launch` 在 `colab new` 之前会做本地预检（colab CLI 的 `pythonw.exe`、本机 Tailscale 在线、Tailscale OAuth 凭据能换到 token），不过就说明原因并退出、不开卡；确认无碍可加 `--skip-preflight`。开机前 `status` 读不到费率（无活动实例时为 0），G4 实测参考约 10 CU/h，开机后读 `start OK` 行里的 `rate`。
 
 ### `.secrets.json` 字段说明
 
@@ -209,7 +209,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 | `PLAYWRITER_ENTRY` | Playwriter 的 `dist/index.js` 路径；默认是全局 npm 前缀下的位置 |
 | `HF_TOKEN` | 可选。转发到运行时的 Hugging Face 令牌；现役模型都是公开权重，不需要，仅受限或限速的模型才用 |
 | `COLAB_KEEPALIVE_BEAT` | 设为 `exec` 时心跳改回每拍起一次 `colab exec`（默认在守护进程内执行，失败自动回退） |
-| `COLAB_UPDATE_CHECK` | 设为 `0` 关闭更新提示。默认 `colab_cli.py` 每天最多向 GitHub 询问一次最新发布的版本号，有新版本时在 stderr 提示一行（附更新命令）；只提示，不拉取、不改动任何文件 |
+| `COLAB_UPDATE_CHECK` | 设为 `0` 关闭更新提示。默认 `colab_cli.py`（`--help` 除外）每天最多向 GitHub 询问一次最新发布的版本号，有新版本时在 stderr 提示一行（附更新命令）；缓存新鲜时不重复起 `git` 子进程，本地更新版本后立即重新核对；只提示，不拉取、不改动任何文件 |
 
 ### 常用命令速查
 
@@ -224,6 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # 可选
 
 python -X utf8 scripts/colab_kernel.py --list             # 现役与归档模型
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # 新模型 HF 预检
+python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # 只导出 Colab-yoga runners（不写 Notebook）
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # 生成全部现役 Notebook 并导出 Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # 后备轨道：云端账本 + 当前分配
 python -X utf8 scripts/colab_meter.py stop --all          # 后备轨道：强杀并打印双轨账单
@@ -242,7 +243,7 @@ cd scripts && python -X utf8 -m unittest discover -p "test_*.py"   # 全部单�
 **让 Colab-yoga 认得本仓库的模型（runners，固定三步）：**
 
 1. 安装版装到 `%LOCALAPPDATA%\Programs\Colab-yoga`，免安装版解压到任意目录即可，都不需要设环境变量：runners 默认写到 Colab-yoga 的用户数据目录 `%LOCALAPPDATA%\Colab-yoga`（不存在会自动创建），并顺带刷新 `%LOCALAPPDATA%\Programs\Colab-yoga` 或 `install.json` 的 `appDir` 里已有的旧副本；同目录还会写 `local_mcp_bridge.json`，告诉 Colab-yoga 本仓库 `scripts/local_mcp.py` 的绝对路径。只有想放到别处时才设 `COLAB_YOGA_DIR`（以它为准）。
-2. 运行 `python -X utf8 scripts/colab_kernel.py --all`，输出里必须有一行 `Exported Colab-yoga runners to: <路径>`；出现 `skipped exporting runners` 说明 `LOCALAPPDATA` 与 `COLAB_YOGA_DIR` 都没设且安装目录不存在；出现 `Refused to export Colab-yoga runners: missing ...`（退出码 1）说明必填四项里有没填的，先补 `.secrets.json` / 环境变量，不会写出带占位符的 runners。
+2. 运行 `python -X utf8 scripts/colab_kernel.py --runners-only`（如同时要生成本地私有 Notebook 再用 `--all`），输出里必须有一行 `Exported Colab-yoga runners to: <路径>`；出现 `skipped exporting runners` 说明 `LOCALAPPDATA` 与 `COLAB_YOGA_DIR` 都没设且安装目录不存在；出现 `Refused to export Colab-yoga runners: missing ...`（退出码 1）说明必填四项里有没填的，先补 `.secrets.json` / 环境变量，不会写出带占位符的 runners。
 3. 改了 `.secrets.json`（密钥、tailnet、文件桥 IP、系统提示）后重跑第 2 步，runners 里的值是生成时写死的。`colab_kernel_runners.json` 含真实密钥，不要提交。
 
 `colab_cli.py yoga ...` 找不到安装时会报出安装位置，也可用 `COLAB_YOGA_DIR` 指向自定义目录。
@@ -324,6 +325,7 @@ python -X utf8 check_local_mcp_bind.py
 | `scripts/make_g4_huihui_v2_notebook.py`、`make_31b_gemma4_notebook.py`、`make_27b_rvn_notebook.py`、`make_glm53_flash_notebook.py`、`make_qwen4_35b_notebook.py`、`make_qwen4_35b_unbound_notebook.py` | 各现役模型的 Notebook 生成入口 |
 | `scripts/make_g4_fn_notebook.py`、`make_g4_fn_nl_notebook.py` | 归档模型 `qwen38-fn` / `qwen38-fn-nl` 的生成入口 |
 | `scripts/bench_ab.py` | 对在跑的服务做 A/B 基准（decode / recall / tools / compare） |
+| `scripts/bench_local.py` | 离线本地性能基准（生成/导出、CLI 冷启动、保活单拍、可选 `--tests`），输出 `common.py` 兼容 JSON |
 | `scripts/colab_sync.py` | 后备轨道：Colab 网页推送与单元格执行（BrowserMCP→Playwriter→PW）及 /tun/m 释放 |
 | `scripts/colab_meter.py` | 后备轨道：零 OAuth status / start / stop CLI 与双轨 CU 账单 |
 | `scripts/colab_pw.mjs` | Playwriter 后备后端（支持 __ANY__ 标签页复用模式） |
