@@ -84,6 +84,60 @@ class LocalMcpLifecycleTests(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertNotIn('test-only-owned-bridge-token', out.getvalue())
 
+    def test_status_uses_short_probe_timeout_without_changing_start_or_stop(self):
+        import http.server
+        import socket
+        import threading
+        import time
+
+        self.assertEqual(m.probe.__defaults__, ('', 2.0))
+        self.assertLess(m.STATUS_PROBE_TIMEOUT, 1.0)
+        calls = []
+        with mock.patch.object(m, 'probe', side_effect=lambda *a, **kw: calls.append((a, kw)) or None):
+            self.assertFalse(m.status()['running'])
+            self.assertTrue(m.stop()['ok'])
+        self.assertEqual(calls[0], ((), {'timeout': m.STATUS_PROBE_TIMEOUT}))
+        self.assertEqual(calls[1], ((), {}))
+
+        # Real loopback boundary: live server answers quickly, unbound port returns within <1s.
+        self.config()
+        seen_auth = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                auth = self.headers.get('Authorization', '')
+                seen_auth.append(auth)
+                body = {'server': 'local_mcp', 'pid': 4242, 'cwd': str(self.server.cwd)} if auth else {'server': 'local_mcp'}
+                raw = json.dumps(body).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        srv = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        srv.cwd = self.root
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        with mock.patch.dict(os.environ, {'LOCAL_MCP_PORT': str(srv.server_port)}):
+            live = m.status()
+        self.assertEqual((live['ok'], live['running'], live['pid'], live['cwd']), (True, True, 4242, str(self.root)))
+        self.assertIn('Bearer test-only-owned-bridge-token', seen_auth)
+
+        sock = socket.socket()
+        sock.bind(('127.0.0.1', 0))
+        free_port = sock.getsockname()[1]
+        sock.close()
+        t0 = time.monotonic()
+        with mock.patch.dict(os.environ, {'LOCAL_MCP_PORT': str(free_port)}):
+            down = m.status()
+        elapsed = time.monotonic() - t0
+        self.assertEqual((down['ok'], down['running']), (True, False))
+        self.assertLess(elapsed, 1.0)
+
 
 class LocalMcpBindAndPrerequisiteTests(unittest.TestCase):
     def setUp(self):
