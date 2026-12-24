@@ -49,7 +49,7 @@ class NoticeTests(unittest.TestCase):
         self.assertIn('v1.2.0 is out (this clone has v1.1.2)', line)
         self.assertIn('/releases/tag/v1.2.0', line)
         self.assertIn('pull --ff-only', line)
-        self.assertIn('--runners-only', line)
+        self.assertIn('--all', line)  # `launch` and the browser run the notebooks, which only --all rebuilds
         self.assertEqual(json.loads(self.state.read_text(encoding='utf-8'))['latest'], 'v1.2.0')
 
     def test_github_is_asked_once_a_day_and_the_answer_is_kept(self):
@@ -169,6 +169,8 @@ class ColdStartAndLocalUpdateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             state = Path(td) / 'update-check.json'
             stamp = un._repo_stamp()
+            if not stamp:
+                self.skipTest('not a git clone')
             state.write_text(json.dumps({
                 'checked_at': 10_000_000_000.0, 'latest': 'v0.0.1',
                 'current': 'v1.3.0', 'repo': str(un.REPO), 'repo_stamp': stamp,

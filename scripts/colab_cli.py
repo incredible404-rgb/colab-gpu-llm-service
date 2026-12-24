@@ -25,19 +25,18 @@ the kernel's process group and is reaped when the cell is interrupted or that sh
 The notebook cell already starts llama-server and tailscaled with
 Popen(..., start_new_session=True, stdout/stderr to a log file, stdin DEVNULL), which is the
 setsid equivalent and survives `colab exec` returning. Do not wrap the cell in a second
-`python -u` process: with DEBUG_VERIFY = False the cell's warmup / Tailscale wait is a
-daemon thread, and that thread is killed if the interpreter exits. It stays alive only while
-the kernel process stays alive.
+`python -u` process here: the kernel runs the cell's warmup / Tailscale wait in the background and
+the cell returns at once. Run as a script (Colab-yoga does) the interpreter waits for that thread.
 
 `launch` sets LAUNCH_DETACHED=1 before the cell. colab_kernel.py honors it: immediately after
 `qwen_server = proc`, if LAUNCH_DETACHED is 1 the cell prints the llama-server pid and sets
 server_just_started, skipping the `while time.monotonic() - t0 < 600` local /health wait.
 Otherwise that loop is unchanged (browser runs). Either way the cell falls through to the
-production branch, which starts `_bg_finish` as a daemon thread and then ends. When detached,
+production branch, which starts `_bg_finish` as a non-daemon thread and then ends. When detached,
 that thread waits for local /health before CUDA warmup so a connection error cannot skip tmpfs
 release or the Tailscale future. Do not SystemExit before the thread is started, and do not
-change it to non-daemon: it lives only as long as the kernel process does. Tailscale's Popen
-already uses start_new_session=True.
+change it back to daemon: a script would then end before it. Tailscale's Popen already uses
+start_new_session=True.
 
 Colab Secrets and drive.mount() do not work in CLI sessions; the kernel downloads from pinned Hugging Face
 revisions and reads HF_TOKEN from the environment first, so a local HF_TOKEN is forwarded when present.

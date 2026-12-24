@@ -30,7 +30,7 @@ SERVER = Path(__file__).with_name('local_mcp.mjs')
 DEFAULT_PORT = 3426
 READY_TIMEOUT = 8.0  # a launcher may not report success before the port answers
 STOP_TIMEOUT = 5.0
-STATUS_PROBE_TIMEOUT = 0.3  # read-only status must not stall 2s on an unbound loopback port
+STATUS_PROBE_TIMEOUT = 1.0  # an unbound loopback port takes all of it; Colab-yoga takes the answer for whether a start worked
 TOKEN_BYTES = 32
 
 _HOST = '127.0.0.1'

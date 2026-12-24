@@ -2204,9 +2204,11 @@ else:
     ple_in_tmpfs = False
 
 # PLE 表分片在运行期由 CPU 直接 mmap 读取，必须常驻；其余落在内存盘的分片加载后可删。
+# Strata 不删：它等第一张图到了才起图像编码器，空闲后又停，每次起都要重新读 mmproj 和第 1 片权重。
 release_keep = {{ple_name}} if ple_in_tmpfs else set()
 release_candidates = [f for f in FILES
-                      if _local_path(f).name not in release_keep
+                      if SPEC.get('engine') != 'strata'
+                      and _local_path(f).name not in release_keep
                       and _local_path(f).exists()
                       and str(_local_path(f).resolve()).startswith(TMPFS_PREFIXES)]
 releasable_bytes = sum(f['size'] for f in release_candidates)

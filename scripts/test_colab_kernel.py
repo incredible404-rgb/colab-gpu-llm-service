@@ -502,6 +502,30 @@ class NotebookTests(unittest.TestCase):
         self.assertIn('qwen.other.ts.net', _cell(nb_b, 'persistent-setup'))
         self.assertIn('LOCAL_MCP_IP = ""', _cell(nb_b, 'persistent-setup'))
 
+        # Two sets of keys in one run, as when private and sanitized notebooks are written together.
+        one, two = ({**CFG, 'api_key': f'api-key-{n}', 'ts_client_secret': f'ts-secret-{n}'} for n in ('one', 'two'))
+        with ck._build_cache_scope():
+            for config, other in ((one, two), (two, one)):
+                nb = ck.build_notebook_dict(spec, config)
+                for cell in ('persistent-setup', 'hot-switch'):
+                    for key in ('api_key', 'ts_client_secret'):
+                        self.assertIn(config[key], _cell(nb, cell))
+                        self.assertNotIn(other[key], _cell(nb, cell))
+
+    def test_strata_keeps_the_files_its_image_encoder_reads_again(self):
+        for slug, spec in ck.MODELS.items():
+            tree = ast.parse(_cell(self.nbs[slug], 'persistent-setup'))
+            picks = next(n for n in tree.body if isinstance(n, ast.Assign)
+                         and getattr(n.targets[0], 'id', '') == 'release_candidates')
+
+            class OnRamDisk:
+                name = 'shard.gguf'
+                exists = resolve = lambda self: '/dev/shm/x/shard.gguf'
+            scope = {'FILES': [{'size': 1}], 'SPEC': {'engine': spec.get('engine')}, 'release_keep': set(),
+                     'TMPFS_PREFIXES': ('/dev/shm/',), '_local_path': lambda f: OnRamDisk()}
+            exec(compile(ast.Module([picks], []), slug, 'exec'), scope)
+            self.assertEqual(bool(scope['release_candidates']), spec.get('engine') != 'strata', slug)
+
     def test_bg_finish_non_daemon_waits_in_script_and_mcp_stays_daemon(self):
         import sys as _sys
         for slug, nb in self.nbs.items():

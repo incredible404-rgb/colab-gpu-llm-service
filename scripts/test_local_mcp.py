@@ -91,7 +91,7 @@ class LocalMcpLifecycleTests(unittest.TestCase):
         import time
 
         self.assertEqual(m.probe.__defaults__, ('', 2.0))
-        self.assertLess(m.STATUS_PROBE_TIMEOUT, 1.0)
+        self.assertLess(m.STATUS_PROBE_TIMEOUT, 2.0)
         calls = []
         with mock.patch.object(m, 'probe', side_effect=lambda *a, **kw: calls.append((a, kw)) or None):
             self.assertFalse(m.status()['running'])
@@ -99,7 +99,7 @@ class LocalMcpLifecycleTests(unittest.TestCase):
         self.assertEqual(calls[0], ((), {'timeout': m.STATUS_PROBE_TIMEOUT}))
         self.assertEqual(calls[1], ((), {}))
 
-        # Real loopback boundary: live server answers quickly, unbound port returns within <1s.
+        # Real loopback boundary: live server answers quickly, an unbound port within the status timeout.
         self.config()
         seen_auth = []
 
@@ -136,7 +136,7 @@ class LocalMcpLifecycleTests(unittest.TestCase):
             down = m.status()
         elapsed = time.monotonic() - t0
         self.assertEqual((down['ok'], down['running']), (True, False))
-        self.assertLess(elapsed, 1.0)
+        self.assertLess(elapsed, m.STATUS_PROBE_TIMEOUT + 0.5)
 
 
 class LocalMcpBindAndPrerequisiteTests(unittest.TestCase):
