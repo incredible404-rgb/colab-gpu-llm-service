@@ -608,9 +608,12 @@ class PreflightTests(unittest.TestCase):
 class BeatCodeTests(unittest.TestCase):
     """The code that runs inside the VM, executed here against a stand-in for Colab-yoga's :7860."""
 
-    def _run_code(self, port):
+    def _run_code(self, port, *, timeout=None):
         with tempfile.TemporaryDirectory() as td:
             code = ka.BEAT_CODE.replace('/content/.keepalive_beat', (Path(td) / 'beat').as_posix()).replace('7860', str(port))
+            if timeout is not None:
+                self.assertIn('timeout=2)', code)
+                code = code.replace('timeout=2)', f'timeout={timeout})')
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 exec(compile(code, '<beat>', 'exec'), {})
@@ -645,15 +648,17 @@ class BeatCodeTests(unittest.TestCase):
     def test_without_yoga_the_beat_prints_nothing_and_does_not_raise(self):
         with socket_free_port() as port:
             started = time.monotonic()
-            text = self._run_code(port)
+            text = self._run_code(port, timeout=0.1)
         self.assertEqual(text, '')
         self.assertLess(time.monotonic() - started, 5)
 
     def test_beat_defines_only_one_global_in_the_kernel(self):
+        port = self._serve({'idle_remaining_seconds': 60, 'is_downloading': False, 'is_loading_vram': False})
         ns = {}
         with tempfile.TemporaryDirectory() as td:
-            code = ka.BEAT_CODE.replace('/content/.keepalive_beat', (Path(td) / 'b').as_posix())
-            exec(compile(code, '<beat>', 'exec'), ns)
+            code = ka.BEAT_CODE.replace('/content/.keepalive_beat', (Path(td) / 'b').as_posix()).replace('7860', str(port))
+            with contextlib.redirect_stdout(io.StringIO()):
+                exec(compile(code, '<beat>', 'exec'), ns)
         self.assertEqual({k for k in ns if not k.startswith('__')}, {'_keepalive_beat'})
 
     def test_parse_from_text_and_from_notebook_outputs(self):
@@ -850,8 +855,15 @@ class PrivateNotebooksTests(unittest.TestCase):
 
 
 class ServiceNameAndSecretsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        nb = ck.build_notebook_dict(ck.MODELS[SLUG], CFG, with_switch=False)
+        cls._default_cell = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
+
     def _cell(self, config):
-        nb = ck.build_notebook_dict(ck.MODELS[SLUG], config)
+        if config is CFG:
+            return self._default_cell
+        nb = ck.build_notebook_dict(ck.MODELS[SLUG], config, with_switch=False)
         return ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
 
     def test_default_service_is_qwen(self):

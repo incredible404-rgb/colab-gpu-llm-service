@@ -249,6 +249,10 @@ class StopLeftoverTests(unittest.TestCase):
 
 
 class KernelPortabilityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._default_nb = ck.build_notebook_dict(ck.MODELS[SLUG], CFG)
+
     def test_positional_args_skips_the_output_dir_value(self):
         self.assertEqual(ck.positional_args([SLUG, '--output-dir', 'out']), [SLUG])
         self.assertEqual(ck.positional_args(['--output-dir', 'out', SLUG, '--sanitized']), [SLUG])
@@ -276,7 +280,7 @@ class KernelPortabilityTests(unittest.TestCase):
             self.assertNotIn('mcpServers', ui)
             self.assertIn('LOCAL_MCP_IP = ""', src)
             ast.parse(src)
-        ui, src = _ui_cfg(ck.build_notebook_dict(spec, CFG))
+        ui, src = _ui_cfg(self._default_nb)
         self.assertEqual(json.loads(ui['mcpServers'])[0]['name'], 'local_mcp')
         self.assertIn('LOCAL_MCP_IP = "192.0.2.1"', src)
 
@@ -293,13 +297,13 @@ class KernelPortabilityTests(unittest.TestCase):
 
     def test_system_prompt_is_empty_unless_configured(self):
         spec = ck.MODELS[SLUG]
-        ui, src = _ui_cfg(ck.build_notebook_dict(spec, CFG))
+        ui, src = _ui_cfg(self._default_nb)
         self.assertNotIn('systemMessage', ui)
         self.assertFalse(ui.get('showSystemMessage', False))
         ui, _ = _ui_cfg(ck.build_notebook_dict(spec, {**CFG, 'webui_system_prompt': 'be brief'}))
         self.assertEqual(ui['systemMessage'], 'be brief')
         self.assertTrue(ui['showSystemMessage'])
-        blob = json.dumps(ck.build_notebook_dict(spec, CFG), ensure_ascii=False)
+        blob = json.dumps(self._default_nb, ensure_ascii=False)
         self.assertNotIn('Colab\u521b\u4f5c', blob)
 
     def test_drive_mirror_is_opt_in(self):

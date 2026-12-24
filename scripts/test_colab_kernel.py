@@ -94,8 +94,13 @@ class RegistryTests(unittest.TestCase):
 
 
 class NotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with ck._build_cache_scope():
+            cls._shared_nbs = {slug: ck.build_notebook_dict(spec, CFG) for slug, spec in ck.MODELS.items()}
+
     def setUp(self):
-        self.nbs = {slug: ck.build_notebook_dict(spec, CFG) for slug, spec in ck.MODELS.items()}
+        self.nbs = self._shared_nbs
 
     def test_cells_parse_and_prod_path_clean(self):
         for nb in self.nbs.values():

@@ -306,6 +306,7 @@ class DaemonLoopTests(unittest.TestCase):
              mock.patch.object(ka, 'kernel_beat', side_effect=lambda s, f: beats.append(clock['now']) or (
                  beat_fn(len(beats)) if beat_fn else (True, 'rc0'))), \
              mock.patch.object(ka, '_stop_session', side_effect=lambda s, log: stops.append(s)), \
+             mock.patch.object(ka, '_stop_local_mcp'), \
              mock.patch.object(ka.requests, 'Session', side_effect=make_session), \
              mock.patch.object(ka.requests, 'get', side_effect=AssertionError('slots must use the shared session')), \
              mock.patch.object(ka.time, 'sleep', side_effect=fake_sleep), \
