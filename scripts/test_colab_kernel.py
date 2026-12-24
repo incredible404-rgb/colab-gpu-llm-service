@@ -559,7 +559,7 @@ class NotebookTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as td:
             marker = Path(td) / 'done.txt'
-            env = {**__import__('os').environ, 'MARKER': str(marker)}
+            env = {**__import__('os').environ, 'MARKER': str(marker), 'PYTHONIOENCODING': 'utf-8'}  # as Colab-yoga's server sets it
             kw = {'creationflags': 0x08000000} if hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
             proc = subprocess.run([_sys.executable, '-u', '-c', script], env=env,
                                   capture_output=True, text=True, encoding='utf-8', timeout=10, **kw)
