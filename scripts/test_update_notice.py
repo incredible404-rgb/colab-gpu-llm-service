@@ -49,6 +49,7 @@ class NoticeTests(unittest.TestCase):
         self.assertIn('v1.2.0 is out (this clone has v1.1.2)', line)
         self.assertIn('/releases/tag/v1.2.0', line)
         self.assertIn('pull --ff-only', line)
+        self.assertIn('--runners-only', line)
         self.assertEqual(json.loads(self.state.read_text(encoding='utf-8'))['latest'], 'v1.2.0')
 
     def test_github_is_asked_once_a_day_and_the_answer_is_kept(self):

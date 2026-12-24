@@ -186,7 +186,7 @@ def message(now: float | None = None) -> str:
     if not newer_than(latest, current):
         return ''
     return ('[update] colab-gpu-llm-service %s is out (this clone has %s). Notes: %s/tag/%s\n'
-            '[update] To update: git -C "%s" pull --ff-only, then python -X utf8 scripts/colab_kernel.py --all'
+            '[update] To update: git -C "%s" pull --ff-only, then python -X utf8 scripts/colab_kernel.py --runners-only'
             % (latest, current, RELEASES, latest, REPO))
 
 

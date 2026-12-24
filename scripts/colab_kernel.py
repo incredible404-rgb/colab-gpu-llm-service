@@ -22,6 +22,7 @@ kernel; their last generated notebooks stay in notebooks/.
 
 Usage:
   python -X utf8 scripts/colab_kernel.py --all [--sync-colab] [--sync-magpie] [--mirror-drive]
+  python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]
   python -X utf8 scripts/colab_kernel.py <slug> [--sanitized] [--output-dir DIR] [--sync-colab]
 """
 from __future__ import annotations
@@ -3175,14 +3176,14 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
                         if sys.platform == 'darwin' else r'%LOCALAPPDATA%\Programs\Colab-yoga')
         print(f'Colab-yoga not installed ({dst.parent} missing); skipped exporting runners. '
               f'Install it to {install_hint}, or unzip it anywhere and set COLAB_YOGA_DIR to that '
-              'folder, then re-run `python -X utf8 scripts/colab_kernel.py --all`. '
+              'folder, then re-run `python -X utf8 scripts/colab_kernel.py --runners-only`. '
               'Optional app: https://github.com/incredible404-rgb/Colab-yoga')
         return False
     missing = [f for f in REQUIRED if is_placeholder(config.get(f))]
     if missing:
         print(f'Refused to export Colab-yoga runners: missing {", ".join(missing)} (empty or still a <YOUR_...> '
               'placeholder in .secrets.json / environment). Fill them in, then re-run '
-              '`python -X utf8 scripts/colab_kernel.py --all`.', file=sys.stderr)
+              '`python -X utf8 scripts/colab_kernel.py --runners-only`.', file=sys.stderr)
         return False
     if create:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -3266,7 +3267,14 @@ def main():
         print('Archived ARCHIVED_MODELS:', ', '.join(f"{k} ({v['alias']})" for k, v in ARCHIVED_MODELS.items()))
         return
     named = positional_args(args)
-    targets = list(MODELS.keys()) if ('--all' in args or not named) else named
+    runners_only = '--runners-only' in args
+    if runners_only:
+        if named:
+            raise SystemExit('--runners-only exports all listed models and cannot be combined with model slugs: '
+                             + ', '.join(named))
+        if '--sanitized' in args:
+            raise SystemExit('--runners-only cannot be combined with --sanitized (runners require real credentials)')
+    targets = [] if runners_only else (list(MODELS.keys()) if ('--all' in args or not named) else named)
     with _build_cache_scope():
         for slug in targets:
             if slug not in ALL_MODELS:
