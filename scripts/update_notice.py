@@ -8,11 +8,8 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -21,11 +18,6 @@ LATEST_URL = RELEASES + '/latest'
 STATE = Path.home() / '.config/colab-cli/update-check.json'
 EVERY_S = 24 * 3600
 TIMEOUT_S = 3
-
-
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
 
 
 def version_numbers(tag: str) -> tuple[int, ...] | None:
@@ -43,6 +35,7 @@ def newer_than(tag: str, current: str) -> bool:
 
 def current_tag() -> str:
     """The newest release tag this clone contains; '' when it is not a git clone or has no tags."""
+    import subprocess
     try:
         done = subprocess.run(['git', 'describe', '--tags', '--abbrev=0'], cwd=REPO, capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_S)
@@ -53,6 +46,13 @@ def current_tag() -> str:
 
 def latest_tag() -> str:
     """The tag GitHub's /releases/latest redirects to (no API, so no rate limit); '' when it names none."""
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
     opener = urllib.request.build_opener(_NoRedirect)
     try:
         with opener.open(urllib.request.Request(LATEST_URL, method='HEAD'), timeout=TIMEOUT_S) as res:
@@ -64,6 +64,76 @@ def latest_tag() -> str:
     return location.rsplit(marker, 1)[1].strip() if marker in location else ''
 
 
+def _git_dirs(repo: Path) -> tuple[Path, Path] | None:
+    """Return (git_dir, common_dir) for a regular clone or worktree, else None."""
+    dot = repo / '.git'
+    if dot.is_dir():
+        return dot, dot
+    if dot.is_file():
+        try:
+            text = dot.read_text(encoding='utf-8', errors='replace').strip()
+        except OSError:
+            return None
+        if not text.startswith('gitdir:'):
+            return None
+        git_dir = (repo / text[len('gitdir:'):].strip()).resolve()
+        common = git_dir
+        common_file = git_dir / 'commondir'
+        if common_file.is_file():
+            try:
+                common = (git_dir / common_file.read_text(encoding='utf-8', errors='replace').strip()).resolve()
+            except OSError:
+                pass
+        return git_dir, common
+    return None
+
+
+def _repo_stamp(repo: Path | None = None) -> str:
+    """Cheap stdlib-only stamp of HEAD and tags so fresh caches skip `git describe` while any
+    local pull, checkout or tag invalidates the cached current version immediately."""
+    dirs = _git_dirs(REPO if repo is None else repo)
+    if dirs is None:
+        return ''
+    git_dir, common_dir = dirs
+    try:
+        head = (git_dir / 'HEAD').read_text(encoding='utf-8', errors='replace').strip()
+    except OSError:
+        return ''
+    ref_target = ''
+    if head.startswith('ref:'):
+        ref_file = common_dir / head[len('ref:'):].strip()
+        try:
+            ref_target = ref_file.read_text(encoding='utf-8', errors='replace').strip()
+        except OSError:
+            ref_target = ''
+    packed = ''
+    try:
+        st = (common_dir / 'packed-refs').stat()
+        packed = f'{st.st_mtime_ns}:{st.st_size}'
+    except OSError:
+        pass
+    tags_dir = common_dir / 'refs' / 'tags'
+    tag_sig = ''
+    try:
+        st_dir = tags_dir.stat()
+        entries = []
+        for root, _, files in os.walk(tags_dir):
+            rel_root = os.path.relpath(root, tags_dir)
+            for name in files:
+                p = Path(root) / name
+                rel = name if rel_root == '.' else f'{rel_root}/{name}'
+                try:
+                    val = p.read_text(encoding='utf-8', errors='replace').strip()
+                    entries.append(f'{rel}={val}')
+                except OSError:
+                    pass
+        entries.sort()
+        tag_sig = f'{st_dir.st_mtime_ns}:' + ','.join(entries)
+    except OSError:
+        pass
+    return '|'.join((head, ref_target, packed, tag_sig))
+
+
 def _read_state() -> dict:
     try:
         state = json.loads(STATE.read_text(encoding='utf-8'))
@@ -72,26 +142,47 @@ def _read_state() -> dict:
     return state if isinstance(state, dict) else {}
 
 
+def _write_state(data: dict) -> None:
+    try:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps(data) + '\n', encoding='utf-8')
+    except OSError:
+        pass
+
+
 def message(now: float | None = None) -> str:
     """The line to show, '' when there is nothing to say. Asks GitHub when the last answer is a day old."""
     if os.environ.get('COLAB_UPDATE_CHECK', '').strip().lower() in ('0', 'off', 'false', 'no'):
         return ''
-    current = current_tag()
-    if version_numbers(current) is None:
-        return ''
     now = time.time() if now is None else now
     state = _read_state()
+    checked_at = float(state.get('checked_at') or 0)
+    fresh = checked_at > 0 and (now - checked_at) < EVERY_S
     latest = str(state.get('latest') or '')
-    if now - float(state.get('checked_at') or 0) >= EVERY_S:
+    repo_key = str(REPO)
+    stamp = _repo_stamp()
+    cached_current = (
+        state.get('current')
+        if fresh and stamp and state.get('repo') == repo_key and state.get('repo_stamp') == stamp
+        and isinstance(state.get('current'), str)
+        else None
+    )
+    current = current_tag() if cached_current is None else cached_current
+    if version_numbers(current) is None:
+        if fresh and stamp and cached_current is None:
+            _write_state({'checked_at': checked_at, 'latest': latest,
+                          'current': '', 'repo': repo_key, 'repo_stamp': stamp})
+        return ''
+    if not fresh:
         try:
             latest = latest_tag() or latest
         except (OSError, ValueError):
             pass  # offline: keep the last answer, and do not ask again before tomorrow
-        try:
-            STATE.parent.mkdir(parents=True, exist_ok=True)
-            STATE.write_text(json.dumps({'checked_at': now, 'latest': latest}) + '\n', encoding='utf-8')
-        except OSError:
-            pass
+        _write_state({'checked_at': now, 'latest': latest,
+                      'current': current, 'repo': repo_key, 'repo_stamp': stamp})
+    elif cached_current is None and stamp:
+        _write_state({'checked_at': checked_at, 'latest': latest,
+                      'current': current, 'repo': repo_key, 'repo_stamp': stamp})
     if not newer_than(latest, current):
         return ''
     return ('[update] colab-gpu-llm-service %s is out (this clone has %s). Notes: %s/tag/%s\n'

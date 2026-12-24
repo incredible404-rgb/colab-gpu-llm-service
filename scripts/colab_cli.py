@@ -1183,9 +1183,12 @@ def main(argv: list[str]):
 
 
 if __name__ == '__main__':
+    argv = sys.argv[1:]
+    skip_notice = not argv or argv[0] in ('-h', '--help')
     try:
-        code = main(sys.argv[1:]) or 0
+        code = main(argv) or 0
     finally:  # also after a command that ended with SystemExit
-        import update_notice
-        update_notice.show()
+        if not skip_notice:
+            import update_notice
+            update_notice.show()
     sys.exit(code)
