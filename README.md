@@ -185,6 +185,8 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 
 ### `.secrets.json` 字段说明
 
+**只从 Colab-yoga 用，一项都不用填**：`--runners-only` 导出的启动脚本不带 Tailscale，管理台用自己的本机地址访问模型。想从手机或别的电脑访问，再填 `ts_client_id`、`ts_client_secret`、`tailnet_fqdn`，三项要么全填，要么全空。
+
 前四项是 `start` 的必填项，缺一项（或仍是示例文件里的 `<YOUR_...>` 占位符）会在分配 GPU 之前直接报 `missing ... in .secrets.json / environment`。
 
 | 字段 | 含义 |

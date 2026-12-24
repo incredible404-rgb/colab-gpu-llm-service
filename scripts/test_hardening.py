@@ -88,7 +88,7 @@ class RunnersExportGuardTests(unittest.TestCase):
         self.assertFalse(result)
         self.assertFalse(written)
         self.assertNotIn('Exported', out)
-        self.assertIn('api_key', err)
+        self.assertNotIn('api_key', err)  # the runners do without it
         self.assertIn('tailnet_fqdn', err)
         self.assertNotIn('ts_client_id', err)
 
@@ -109,7 +109,7 @@ class RunnersExportGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, \
                 mock.patch.object(sys, 'argv', ['colab_kernel.py', SLUG]), \
                 mock.patch.object(ck, 'generate_one'), \
-                mock.patch.object(ck, 'load_config', return_value=({f: p for f, (_, p) in sc.FIELDS.items()}, False,
+                mock.patch.object(ck, 'load_config', return_value=({**{f: p for f, (_, p) in sc.FIELDS.items()}, 'ts_client_id': 'x'}, False,
                                                                  Path(td), placeholder_sources)), \
                 mock.patch.object(ck, 'yoga_runners_path', return_value=Path(td) / 'colab_kernel_runners.json'), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
