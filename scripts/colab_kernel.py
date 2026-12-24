@@ -3161,6 +3161,16 @@ def yoga_legacy_runner_copies(primary: Path) -> list[Path]:
     return unique
 
 
+def _write_whole(path: Path, text: str) -> None:
+    """Colab-yoga reads the file at any moment: it gets the old one or the new one, never a part."""
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(text, encoding='utf-8', newline='')
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
     """Export headless cell-1 runner scripts for every listed model (listed_models) to Colab-yoga's install directory.
 
@@ -3221,11 +3231,11 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
                 'code': cell,
             }
     text = json.dumps(runners, ensure_ascii=False, indent=2) + '\n'
-    dst.write_text(text, encoding='utf-8', newline='')
+    _write_whole(dst, text)
     print('Exported Colab-yoga runners to:', dst)
     for copy in ([] if out_path else yoga_legacy_runner_copies(dst)):
         try:
-            copy.write_text(text, encoding='utf-8', newline='')
+            _write_whole(copy, text)
             print('Refreshed older Colab-yoga runners copy:', copy)
         except OSError as err:
             print(f'Could not refresh older Colab-yoga runners copy {copy}: {err}', file=sys.stderr)
