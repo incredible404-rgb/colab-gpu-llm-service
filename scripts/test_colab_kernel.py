@@ -497,6 +497,93 @@ class NotebookTests(unittest.TestCase):
         self.assertIn('qwen.other.ts.net', _cell(nb_b, 'persistent-setup'))
         self.assertIn('LOCAL_MCP_IP = ""', _cell(nb_b, 'persistent-setup'))
 
+    def test_bg_finish_non_daemon_waits_in_script_and_mcp_stays_daemon(self):
+        import sys as _sys
+        for slug, nb in self.nbs.items():
+            src = _cell(nb, 'persistent-setup')
+            tree = ast.parse(src)
+            thread_calls = []
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == 'Thread'):
+                    kw = {k.arg: ast.unparse(k.value) for k in node.keywords}
+                    thread_calls.append((kw.get('target'), kw.get('daemon')))
+            self.assertEqual(
+                thread_calls,
+                [('_pipe', 'True'), ('_pipe', 'True'), ('_start_mcp_bridge', 'True'), ('_bg_finish', 'False')],
+                f'unexpected thread daemon flags in {slug}',
+            )
+            self.assertIn('bg_executor.shutdown(wait=False)', src)
+
+        # Real `python -u -c` boundary test: banner prints first, script waits for _bg_finish,
+        # exits cleanly despite daemon MCP accept loop, and terminates promptly on SIGTERM/terminate.
+        src = _cell(self.nbs['qwen4-35b-a3b'], 'persistent-setup')
+        tree = ast.parse(src)
+        if_debug = next(n for n in tree.body if isinstance(n, ast.If)
+                        and isinstance(n.test, ast.Name) and n.test.id == 'DEBUG_VERIFY')
+        else_src = '\n'.join(ast.get_source_segment(src, s) for s in if_debug.orelse)
+        banner_lines = [l for l in src.splitlines() if '总启动耗时' in l]
+        self.assertTrue(banner_lines)
+        script = (
+            "import concurrent.futures, os, threading, time\n"
+            "from pathlib import Path\n"
+            "DEBUG_VERIFY = False\n"
+            "server_just_started = True\n"
+            "t_boot = time.monotonic()\n"
+            "events = []\n"
+            "def _forever_mcp():\n"
+            "    while True:\n"
+            "        time.sleep(60)\n"
+            "bg_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)\n"
+            "fut_engine = bg_executor.submit(lambda: events.append('engine'))\n"
+            "def _ts():\n"
+            "    time.sleep(0.15)\n"
+            "    threading.Thread(target=_forever_mcp, daemon=True).start()\n"
+            "    events.append('ts')\n"
+            "fut_ts = bg_executor.submit(_ts)\n"
+            "def _warmup_cuda():\n"
+            "    time.sleep(0.1)\n"
+            "    events.append('warmup')\n"
+            "def release_gpu_only_copies():\n"
+            "    events.append('release')\n"
+            "    Path(os.environ['MARKER']).write_text(','.join(events), encoding='utf-8')\n"
+            + else_src + "\n"
+            + banner_lines[0] + "\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td) / 'done.txt'
+            env = {**__import__('os').environ, 'MARKER': str(marker)}
+            kw = {'creationflags': 0x08000000} if hasattr(subprocess, 'CREATE_NO_WINDOW') else {}
+            proc = subprocess.run([_sys.executable, '-u', '-c', script], env=env,
+                                  capture_output=True, text=True, encoding='utf-8', timeout=10, **kw)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('总启动耗时', proc.stdout)
+            self.assertTrue(marker.exists(), 'standalone script exited before _bg_finish completed')
+            self.assertIn('warmup', marker.read_text(encoding='utf-8'))
+            self.assertIn('release', marker.read_text(encoding='utf-8'))
+
+            # Interruptibility: terminate while _bg_finish is busy; exits promptly without hanging.
+            slow_script = script.replace('time.sleep(0.1)', 'time.sleep(30)')
+            p2 = subprocess.Popen([_sys.executable, '-u', '-c', slow_script], env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, encoding='utf-8', **kw)
+            try:
+                seen_banner = False
+                for line in p2.stdout:
+                    if '总启动耗时' in line:
+                        seen_banner = True
+                        break
+                self.assertTrue(seen_banner)
+                p2.terminate()
+                p2.wait(timeout=5)
+                self.assertNotEqual(p2.returncode, 0)
+            finally:
+                if p2.poll() is None:
+                    p2.kill()
+                    p2.wait(timeout=5)
+                if p2.stdout:
+                    p2.stdout.close()
+
 
 class MagpieSyncTests(unittest.TestCase):
     def test_sync_without_a_provider_is_skipped_before_any_magpie_call(self):

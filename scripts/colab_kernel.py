@@ -8,7 +8,7 @@ kernel; their last generated notebooks stay in notebooks/.
   allocator, 32-stream zero-GIL downloader, millisecond size check (no startup SHA-256),
   16 MiB GGUF template patcher, production path DEBUG_VERIFY=False (banner right after /health;
   CUDA warmup, tmpfs release and Tailscale finish in the background; LAUNCH_DETACHED=1 returns
-  once llama-server is spawned and that same daemon thread waits for /health before warmup),
+  once llama-server is spawned and that same background thread waits for /health before warmup),
   per-model-card sampling, post-load release of GPU-only tmpfs copies into a larger prompt cache,
   in-runtime hot switch between the registered quants, 7-cell layout, and 45-min idle guard.
 - Auto-distribution: generates notebooks/private/<name>.ipynb (git-ignored; --sanitized writes the committed notebooks/<name>.ipynb), auto-resolves new Google Drive cloud_id from DriveFS SQLite DB
@@ -1908,7 +1908,8 @@ def _start_mcp_bridge():
 
 def prepare_tailscale():
     if not Path(TS).exists():
-        sh('curl -fsSL https://pkgs.tailscale.com/stable/tailscale_1.106.3_amd64.tgz | tar -xz -C /content && '
+        sh('rm -rf /content/tailscale_1.106.3_amd64 /content/tsbin && '
+           'curl -fsSL https://pkgs.tailscale.com/stable/tailscale_1.106.3_amd64.tgz | tar -xz -C /content && '
            'mv /content/tailscale_1.106.3_amd64 /content/tsbin')
     TS_DIR.mkdir(parents=True, exist_ok=True)
     Path('/var/run/tailscale').mkdir(parents=True, exist_ok=True)
@@ -2517,11 +2518,14 @@ if DEBUG_VERIFY:
     verify_hashes()
     release_gpu_only_copies()
     fut_ts.result()
+    bg_executor.shutdown(wait=False)
     status = ts('serve', 'status').stdout
     if SERVICE_FQDN not in status:
         raise RuntimeError('Service 未生效，serve status:' + chr(10) + status)
 else:
     # 就绪横幅不等这些：预热、删内存盘副本、等 Tailscale。
+    # 设为非 daemon 线程：notebook 单元格照常立即返回，而以 `python -c` 独立跑 runner 时进程会等收尾完成再退出；
+    # 收尾内均为原子替换/可重入步骤，换模型或卸载时被 SIGTERM 随时打断也不会留下坏状态；MCP 转发线程仍保持 daemon=True。
     def _bg_finish():
         try:
             if server_just_started:
@@ -2542,15 +2546,17 @@ else:
             fut_ts.result()
         except Exception as exc:
             print('后台收尾失败：', exc, flush=True)
-    threading.Thread(target=_bg_finish, daemon=True).start()
+        finally:
+            bg_executor.shutdown(wait=False)
+    threading.Thread(target=_bg_finish, daemon=False).start()
     print('生产模式：预热、释放内存盘副本、Tailscale 在后台收尾，不挡住下面的就绪横幅。', flush=True)
 
-print('=' * 64)
+print('=' * 64, flush=True)
 print('总启动耗时： %.1fs' % (time.monotonic() - t_boot), flush=True)
 print('网页版：     http://%s:443/' % SERVICE_FQDN, flush=True)
 print('接口：       http://%s:443/v1' % SERVICE_FQDN, flush=True)
 print('模型名：     %s' % MODEL_ALIAS, flush=True)
-print('=' * 64)
+print('=' * 64, flush=True)
 """ + console_code(
         6,
         '服务已就绪！',

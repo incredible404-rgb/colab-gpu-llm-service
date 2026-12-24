@@ -671,7 +671,7 @@ class LaunchDetachTests(unittest.TestCase):
         bg_src = ast.get_source_segment(cell, bg)
         self.assertIn("os.environ.get('LAUNCH_DETACHED')", bg_src)
         self.assertIn('health()', bg_src)
-        self.assertIn('threading.Thread(target=_bg_finish, daemon=True).start()', cell)
+        self.assertIn('threading.Thread(target=_bg_finish, daemon=False).start()', cell)
 
     def test_launch_health_url_is_raw_tcp_service(self):
         src = inspect.getsource(colab_cli._cmd_launch)
