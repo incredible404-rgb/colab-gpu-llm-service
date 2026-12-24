@@ -474,6 +474,29 @@ class NotebookTests(unittest.TestCase):
             for gone in ('Qwopus', 'Nemotron', 'Ortenzya'):
                 self.assertNotIn(gone, blob)
 
+    def test_generator_dedup_and_no_cross_run_cache_leak(self):
+        spec = ck.MODELS['qwen4-35b-a3b']
+        with mock.patch.object(ck, 'build_notebook_dict', side_effect=AssertionError('switch must not build full notebooks')):
+            sw = ck.build_switch_code(spec, CFG)
+        self.assertIn('SWITCH = ', sw)
+        self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
+
+        with mock.patch.object(ck, '_assert_prod_startup', wraps=ck._assert_prod_startup) as check_prod, \
+                tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
+            with ck._build_cache_scope():
+                for other in ck.MODELS.values():
+                    ck.build_notebook_dict(other, CFG)
+                ck.export_yoga_runners(CFG, Path(td) / 'runners.json')
+        self.assertEqual(check_prod.call_count, len(ck.MODELS))
+        self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
+
+        cfg_b = {**CFG, 'tailnet_fqdn': 'qwen.other.ts.net', 'local_tailscale_ip': ''}
+        nb_a = ck.build_notebook_dict(spec, CFG, with_switch=False)
+        nb_b = ck.build_notebook_dict(spec, cfg_b, with_switch=False)
+        self.assertIn('qwen.example.ts.net', _cell(nb_a, 'persistent-setup'))
+        self.assertIn('qwen.other.ts.net', _cell(nb_b, 'persistent-setup'))
+        self.assertIn('LOCAL_MCP_IP = ""', _cell(nb_b, 'persistent-setup'))
+
 
 class MagpieSyncTests(unittest.TestCase):
     def test_sync_without_a_provider_is_skipped_before_any_magpie_call(self):

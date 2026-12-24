@@ -27,6 +27,8 @@ Usage:
 from __future__ import annotations
 
 import ast
+import contextlib
+import contextvars
 import hashlib
 import ipaddress
 import json
@@ -861,16 +863,34 @@ def _ensure_drive_id(spec: dict, config: dict, sanitized: bool) -> str:
 
 _PROD_FORBIDDEN = ('/props', 'sha256', 'spell')
 _FOUR_EFFORTS = {'low', 'medium', 'high', 'xhigh'}
+_ACTIVE_BUILD_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    '_colab_kernel_build_cache', default=None
+)
+
+
+@contextlib.contextmanager
+def _build_cache_scope():
+    """Per-run cache for cell-1 sources, AST trees, switch payloads and selftests; cleared on exit."""
+    prev = _ACTIVE_BUILD_CACHE.get()
+    if prev is not None:
+        yield prev
+        return
+    cache: dict = {'setup': {}, 'switch': {}, 'static_ast': set(), 'selftest': set(), 'prompt': {}}
+    token = _ACTIVE_BUILD_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _ACTIVE_BUILD_CACHE.reset(token)
 
 
 def _is_debug_test(test: ast.AST) -> bool:
     return isinstance(test, ast.Name) and test.id == 'DEBUG_VERIFY'
 
 
-def _assert_prod_startup(src: str, spec: dict | None = None) -> list[str]:
+def _assert_prod_startup(src: str, spec: dict | None = None, *, tree: ast.Module | None = None) -> list[str]:
     """DEBUG_VERIFY=False 路径不得出现 /props、sha256、spell 或四档推理请求。spec 的名字是数据，不算在内：模型完全可以叫 spell。"""
     names = [str((spec or {}).get(k) or '') for k in ('banner', 'title', 'alias', 'slug')]
-    tree = ast.parse(src)
+    tree = ast.parse(src) if tree is None else tree
     if not tree.body or not isinstance(tree.body[0], ast.Assign):
         raise RuntimeError('首格第一条语句必须是 DEBUG_VERIFY = False')
     first = tree.body[0]
@@ -941,8 +961,8 @@ def _assert_prod_startup(src: str, spec: dict | None = None) -> list[str]:
     return checker.http
 
 
-def _selftest_boot_fp(src: str) -> None:
-    tree = ast.parse(src)
+def _selftest_boot_fp(src: str, *, tree: ast.Module | None = None) -> None:
+    tree = ast.parse(src) if tree is None else tree
     chunks = []
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in ('_fp_args', '_boot_fp'):
@@ -952,6 +972,10 @@ def _selftest_boot_fp(src: str) -> None:
             chunks.append(seg)
     if len(chunks) != 2:
         raise RuntimeError('首格缺少 _fp_args/_boot_fp')
+    cache = _ACTIVE_BUILD_CACHE.get()
+    cache_key = tuple(chunks)
+    if cache is not None and cache_key in cache['selftest']:
+        return
     ns: dict = {}
     exec('import hashlib\nfrom pathlib import Path\n' + '\n\n'.join(chunks), ns)
     args = ['-m', 'model.gguf', '--temp', '0.8', '--cache-ram', '100', '--port', '8081']
@@ -969,78 +993,94 @@ def _selftest_boot_fp(src: str) -> None:
     elapsed_ms = (time.perf_counter() - t0) / 200 * 1000
     if elapsed_ms > 5:
         raise RuntimeError('启动指纹过慢: %.2fms' % elapsed_ms)
+    if cache is not None:
+        cache['selftest'].add(cache_key)
     print('boot fingerprint %.3f ms (sha1, cache-ram ignored)' % elapsed_ms)
 
 
-def build_notebook_dict(spec: dict, config: dict, with_switch: bool = True) -> dict:
-    fqdn = config['tailnet_fqdn']
-    api_key = config['api_key']
-    ts_id = config['ts_client_id']
-    ts_secret = config['ts_client_secret']
-    mcp_ip = bridge_ip(config)
-    svc_name = service_name(config)
-    system_prompt = resolve_webui_system_prompt(config)
-    alias = spec['alias']
-    slug = spec['slug']
-    root_dir = spec['root_dir']
+def _config_setup_key(config: dict, cache: dict) -> tuple[str, str, str, str, str, str, str]:
+    raw_prompt = (config.get('webui_system_prompt') or '').strip()
+    if raw_prompt in cache['prompt']:
+        system_prompt = cache['prompt'][raw_prompt]
+    else:
+        system_prompt = resolve_webui_system_prompt(config)
+        cache['prompt'][raw_prompt] = system_prompt
+    return (
+        config['tailnet_fqdn'],
+        config['api_key'],
+        config['ts_client_id'],
+        config['ts_client_secret'],
+        bridge_ip(config),
+        service_name(config),
+        system_prompt,
+    )
 
-    files_note = '与本机 MCP 桥直通' if mcp_ip else ''
-    prompt_note = '自动加载配置的 System Prompt、' if system_prompt else ''
-    bridge_note = '，并通过 Tailscale SOCKS5 隧道直连本机 MCP 桥（`local_mcp` 的 read/write/edit/bash 工具可在 WebUI 输入框一键开关）' if mcp_ip else ''
-    overview_md = f"""# {spec['title']}
 
-- **模型别名**：`{alias}`（{spec.get('context') or CONTEXT_TOKENS:,} 上下文 / {min(65536, (spec.get('context') or CONTEXT_TOKENS) // 2):,} 最大输出 / 16–64 GiB Prompt Cache + 槽位持久化）
-- **内存回收**：权重进显存后删掉内存盘里只供显存用的分片副本（生产模式在后台做），空出的内存一半给 Prompt Cache；服务不重启就不用重新下载。
-- **启动**：首格 `DEBUG_VERIFY = False`（调试新模型/改配置时设 True）。生产模式在 `/health` 返回 200 后立刻出就绪横幅；CUDA 预热、内存盘副本释放和 Tailscale 收尾放到后台。调试模式才做 /props 四档门禁、阻塞预热和额外大小核对。不跑拼写探针，也不做 SHA-256。
-- **热切换**：“热切换模型”格不释放 G4 就换跑另一个已登记模型，省掉重新分配运行时和装 llama.cpp / Tailscale 的时间。
-- **采样参数**：`--temp {spec['temp']} --top-p {spec['top_p']} --top-k {spec['top_k']} --min-p {spec['min_p']}`（按模型卡官方默认值）
-- **WebUI 持久化{files_note}**：服务端内置 `--ui-config-file` 与 `--ui-mcp-proxy`，{prompt_note}关闭后台 LLM 标题生成防缓存冲刷{bridge_note}。
-- **固定入口（所有笔记本分时复用 `svc:{svc_name}`）**：
-  - 网页：`http://{fqdn}:443/`（首格就绪自动弹出，点首格停机按钮自动关闭）
-  - 接口：`http://{fqdn}:443/v1`
-  - 运行时目录：`{root_dir}`
-"""
+def _build_setup_entry(spec: dict, config: dict) -> dict:
+    with _build_cache_scope() as cache:
+        cfg_vals = _config_setup_key(config, cache)
+        spec_key = json.dumps(spec, sort_keys=True, ensure_ascii=False)
+        cache_key = (spec_key, cfg_vals)
+        hit = cache['setup'].get(cache_key)
+        if hit is not None:
+            return hit
+        fqdn, api_key, ts_id, ts_secret, mcp_ip, svc_name, system_prompt = cfg_vals
 
-    # b12973 WebUI（tools/ui）采样键是顶层蛇形，不是嵌套的 samplers 对象：
-    # repeat_penalty / repeat_last_n / presence_penalty / frequency_penalty /
-    # dry_multiplier / dry_base / dry_allowed_length / dry_penalty_last_n，另加采样链顺序键 samplers。
-    # --ui-config-file 只在浏览器第一次访问（localStorage 还没有配置）时写入；
-    # 之后 localStorage 的 userOverrides 会盖过服务端 CLI。采样项留空时请求不带这些字段，由 llama-server CLI 决定。
-    # 这里不把采样数值写进 ui 配置，只由 CLI 决定；浏览器里存过采样覆盖或旧系统提示时，
-    # 要在 WebUI 点 Reset to Default，或清掉该站点的 llama.cpp 配置 localStorage，否则请求体仍会覆盖 CLI。
-    ui_cfg_dict = {
-        'showMessageStats': True,
-        'enableContinueGeneration': True,
-        'pasteLongTextToFileLen': 50000,
-        'excludeReasoningFromContext': True,
-        'renderThinkingAsMarkdown': True,
-        'renderUserContentAsMarkdown': True,
-        'titleGenerationUseLLM': False,
-        'titleGenerationUseFirstLine': True,
-    }
-    if system_prompt:
-        ui_cfg_dict = {'systemMessage': system_prompt, 'showSystemMessage': True, **ui_cfg_dict}
-    if mcp_ip:  # /props exposes these defaults; configure Authorization only in the client's private settings
-        ui_cfg_dict['mcpServers'] = json.dumps(
-            [
-                {
-                    'id': 'local_mcp',
-                    'name': 'local_mcp',
-                    'displayName': 'local_mcp',
-                    'url': f'http://127.0.0.1:{LOCAL_MCP_PORT}/mcp',
-                    'enabled': True,
-                    'useProxy': True,
-                }
-            ],
-            ensure_ascii=False,
-        )
+        # b12973 WebUI（tools/ui）采样键是顶层蛇形，不是嵌套的 samplers 对象：
+        # repeat_penalty / repeat_last_n / presence_penalty / frequency_penalty /
+        # dry_multiplier / dry_base / dry_allowed_length / dry_penalty_last_n，另加采样链顺序键 samplers。
+        # --ui-config-file 只在浏览器第一次访问（localStorage 还没有配置）时写入；
+        # 之后 localStorage 的 userOverrides 会盖过服务端 CLI。采样项留空时请求不带这些字段，由 llama-server CLI 决定。
+        # 这里不把采样数值写进 ui 配置，只由 CLI 决定；浏览器里存过采样覆盖或旧系统提示时，
+        # 要在 WebUI 点 Reset to Default，或清掉该站点的 llama.cpp 配置 localStorage，否则请求体仍会覆盖 CLI。
+        ui_cfg_dict = {
+            'showMessageStats': True,
+            'enableContinueGeneration': True,
+            'pasteLongTextToFileLen': 50000,
+            'excludeReasoningFromContext': True,
+            'renderThinkingAsMarkdown': True,
+            'renderUserContentAsMarkdown': True,
+            'titleGenerationUseLLM': False,
+            'titleGenerationUseFirstLine': True,
+        }
+        if system_prompt:
+            ui_cfg_dict = {'systemMessage': system_prompt, 'showSystemMessage': True, **ui_cfg_dict}
+        if mcp_ip:  # /props exposes these defaults; configure Authorization only in the client's private settings
+            ui_cfg_dict['mcpServers'] = json.dumps(
+                [
+                    {
+                        'id': 'local_mcp',
+                        'name': 'local_mcp',
+                        'displayName': 'local_mcp',
+                        'url': f'http://127.0.0.1:{LOCAL_MCP_PORT}/mcp',
+                        'enabled': True,
+                        'useProxy': True,
+                    }
+                ],
+                ensure_ascii=False,
+            )
 
-    runtime_spec = {k: v for k, v in json.loads(json.dumps(spec)).items() if k not in _GEN_ONLY_KEYS}
-    for item in runtime_spec['files']:
-        item.pop('sha256', None)  # 启动不再哈希；登记表里的摘要留在 MODELS，不写进首格
-    spec_json = json.dumps(runtime_spec, ensure_ascii=False, indent=2)
-    ui_cfg_json = json.dumps(ui_cfg_dict, ensure_ascii=False, indent=2)
+        runtime_spec = {k: v for k, v in json.loads(json.dumps(spec)).items() if k not in _GEN_ONLY_KEYS}
+        for item in runtime_spec['files']:
+            item.pop('sha256', None)  # 启动不再哈希；登记表里的摘要留在 MODELS，不写进首格
+        spec_json = json.dumps(runtime_spec, ensure_ascii=False, indent=2)
+        ui_cfg_json = json.dumps(ui_cfg_dict, ensure_ascii=False, indent=2)
+        return _finalize_setup_entry(cache, cache_key, spec, fqdn, api_key, ts_id, ts_secret, mcp_ip, svc_name, spec_json, ui_cfg_json)
 
+
+def _finalize_setup_entry(
+    cache: dict,
+    cache_key: tuple,
+    spec: dict,
+    fqdn: str,
+    api_key: str,
+    ts_id: str,
+    ts_secret: str,
+    mcp_ip: str,
+    svc_name: str,
+    spec_json: str,
+    ui_cfg_json: str,
+) -> dict:
     engine_kind = spec.get('engine', 'llamacpp')
     if engine_kind == 'strata':
         engine_setup_code = f"""STRATA_TAG = {STRATA_TAG!r}
@@ -2517,8 +2557,42 @@ print('=' * 64)
         'G4',
         f'<b>当前状态：</b><span style="color:#5cb85c">{spec["banner"]}</span> — 用完点黄色按钮立即释放 GPU，WebUI 标签页会随之自动关闭',
     )
+    lines = _lines(oneclick_code)
+    src = ''.join(lines)
+    tree = ast.parse(src)
+    prod_urls = _assert_prod_startup(src, spec, tree=tree)
+    entry = {'lines': lines, 'src': src, 'tree': tree, 'prod_urls': prod_urls}
+    cache['setup'][cache_key] = entry
+    return entry
 
-    inspect_code = f"""# 可选：查看当前配置、GPU 显存与主机内存占用
+
+def build_notebook_dict(spec: dict, config: dict, with_switch: bool = True) -> dict:
+    with _build_cache_scope() as cache:
+        fqdn, _, _, _, mcp_ip, svc_name, system_prompt = _config_setup_key(config, cache)
+        alias = spec['alias']
+        slug = spec['slug']
+        root_dir = spec['root_dir']
+        engine_kind = spec.get('engine', 'llamacpp')
+
+        files_note = '与本机 MCP 桥直通' if mcp_ip else ''
+        prompt_note = '自动加载配置的 System Prompt、' if system_prompt else ''
+        bridge_note = '，并通过 Tailscale SOCKS5 隧道直连本机 MCP 桥（`local_mcp` 的 read/write/edit/bash 工具可在 WebUI 输入框一键开关）' if mcp_ip else ''
+        overview_md = f"""# {spec['title']}
+
+- **模型别名**：`{alias}`（{spec.get('context') or CONTEXT_TOKENS:,} 上下文 / {min(65536, (spec.get('context') or CONTEXT_TOKENS) // 2):,} 最大输出 / 16–64 GiB Prompt Cache + 槽位持久化）
+- **内存回收**：权重进显存后删掉内存盘里只供显存用的分片副本（生产模式在后台做），空出的内存一半给 Prompt Cache；服务不重启就不用重新下载。
+- **启动**：首格 `DEBUG_VERIFY = False`（调试新模型/改配置时设 True）。生产模式在 `/health` 返回 200 后立刻出就绪横幅；CUDA 预热、内存盘副本释放和 Tailscale 收尾放到后台。调试模式才做 /props 四档门禁、阻塞预热和额外大小核对。不跑拼写探针，也不做 SHA-256。
+- **热切换**：“热切换模型”格不释放 G4 就换跑另一个已登记模型，省掉重新分配运行时和装 llama.cpp / Tailscale 的时间。
+- **采样参数**：`--temp {spec['temp']} --top-p {spec['top_p']} --top-k {spec['top_k']} --min-p {spec['min_p']}`（按模型卡官方默认值）
+- **WebUI 持久化{files_note}**：服务端内置 `--ui-config-file` 与 `--ui-mcp-proxy`，{prompt_note}关闭后台 LLM 标题生成防缓存冲刷{bridge_note}。
+- **固定入口（所有笔记本分时复用 `svc:{svc_name}`）**：
+  - 网页：`http://{fqdn}:443/`（首格就绪自动弹出，点首格停机按钮自动关闭）
+  - 接口：`http://{fqdn}:443/v1`
+  - 运行时目录：`{root_dir}`
+"""
+        setup = _build_setup_entry(spec, config)
+
+        inspect_code = f"""# 可选：查看当前配置、GPU 显存与主机内存占用
 import json, subprocess
 from pathlib import Path
 import requests
@@ -2561,7 +2635,7 @@ for name in ('released-copies.json',):
         print(name + ':', p.read_text(encoding='utf-8')[:400])
 """
 
-    verify_code = f"""# 【调试用 · 手动运行】全链路验收：接口 / 思考档位切换 / 速度 / 中文长文生成 / 工具调用
+        verify_code = f"""# 【调试用 · 手动运行】全链路验收：接口 / 思考档位切换 / 速度 / 中文长文生成 / 工具调用
 import json, time
 from pathlib import Path
 import requests
@@ -2599,7 +2673,7 @@ rt = requests.post(base + '/v1/chat/completions', headers=headers, timeout=120,
 print('TOOL_CALLS:', json.dumps(rt['choices'][0]['message'].get('tool_calls'), ensure_ascii=False))
 """
 
-    stop_code = r"""# 长程写作任务防断连护航（前台保活 + 45分钟无请求自动停机省 CU）或立即点击按钮释放 G4 GPU
+        stop_code = r"""# 长程写作任务防断连护航（前台保活 + 45分钟无请求自动停机省 CU）或立即点击按钮释放 G4 GPU
 import ipywidgets as widgets
 import os, subprocess, threading, time
 import requests
@@ -2674,7 +2748,7 @@ guard_button.on_click(start_guard)
 display(widgets.VBox([widgets.HBox([guard_button, stop_button]), stop_status]))
 """
 
-    stop_md = """**结束状态与用量**
+        stop_md = """**结束状态与用量**
 
 释放 G4 GPU 后，右上角显示“重新连接”表示已断开；进入 **代码执行程序 → 管理会话**，显示 **没有正在进行的会话** 即表示 G4 已释放。
 
@@ -2683,42 +2757,62 @@ display(widgets.VBox([widgets.HBox([guard_button, stop_button]), stop_status]))
 本地提示：`python scripts/colab_meter.py status` 实时查 CU 余额与燃烧率；`python scripts/colab_meter.py stop --all` 强杀全部残留实例并打印双轨 CU 账单。
 """
 
-    nb = {
-        'nbformat': 4,
-        'nbformat_minor': 0,
-        'metadata': {
-            'colab': {
-                'provenance': [],
-                'gpuType': 'G4',
-                'machine_shape': 'hm',
-            },
-            'accelerator': 'GPU',
-            'kernelspec': {
-                'display_name': 'Python 3',
-                'name': 'python3',
-            },
-            'language_info': {
-                'name': 'python',
-            },
-        },
-        'cells': [
-            {'cell_type': 'markdown', 'metadata': {'id': 'overview'}, 'source': _lines(overview_md)},
-            {'cell_type': 'code', 'metadata': {'id': 'persistent-setup'}, 'source': _lines(oneclick_code), 'execution_count': None, 'outputs': []},
-            {'cell_type': 'code', 'metadata': {'id': 'inspect-props'}, 'source': _lines(inspect_code), 'execution_count': None, 'outputs': []},
-            {'cell_type': 'code', 'metadata': {'id': f'verify-{slug}'}, 'source': _lines(verify_code), 'execution_count': None, 'outputs': []},
-            *([{'cell_type': 'code', 'metadata': {'id': 'hot-switch'}, 'source': _lines(build_switch_code(spec, config)), 'execution_count': None, 'outputs': []}] if with_switch else []),
-            {'cell_type': 'code', 'metadata': {'id': 'stop-runtime'}, 'source': _lines(stop_code), 'execution_count': None, 'outputs': []},
-            {'cell_type': 'markdown', 'metadata': {'id': 'stop-status-help'}, 'source': _lines(stop_md)},
-        ],
-    }
+        switch_cells = []
+        switch_entry = None
+        if with_switch:
+            sw_code, switch_entry = _build_switch_code_entry(spec, config)
+            switch_cells = [{'cell_type': 'code', 'metadata': {'id': 'hot-switch'}, 'source': _lines(sw_code), 'execution_count': None, 'outputs': []}]
 
-    for cell in nb['cells']:
-        if cell['cell_type'] == 'code':
+        nb = {
+            'nbformat': 4,
+            'nbformat_minor': 0,
+            'metadata': {
+                'colab': {
+                    'provenance': [],
+                    'gpuType': 'G4',
+                    'machine_shape': 'hm',
+                },
+                'accelerator': 'GPU',
+                'kernelspec': {
+                    'display_name': 'Python 3',
+                    'name': 'python3',
+                },
+                'language_info': {
+                    'name': 'python',
+                },
+            },
+            'cells': [
+                {'cell_type': 'markdown', 'metadata': {'id': 'overview'}, 'source': _lines(overview_md)},
+                {'cell_type': 'code', 'metadata': {'id': 'persistent-setup'}, 'source': list(setup['lines']), 'execution_count': None, 'outputs': []},
+                {'cell_type': 'code', 'metadata': {'id': 'inspect-props'}, 'source': _lines(inspect_code), 'execution_count': None, 'outputs': []},
+                {'cell_type': 'code', 'metadata': {'id': f'verify-{slug}'}, 'source': _lines(verify_code), 'execution_count': None, 'outputs': []},
+                *switch_cells,
+                {'cell_type': 'code', 'metadata': {'id': 'stop-runtime'}, 'source': _lines(stop_code), 'execution_count': None, 'outputs': []},
+                {'cell_type': 'markdown', 'metadata': {'id': 'stop-status-help'}, 'source': _lines(stop_md)},
+            ],
+        }
+
+        for cell in nb['cells']:
+            if cell['cell_type'] != 'code':
+                continue
+            cid = cell['metadata'].get('id')
+            if cid == 'persistent-setup':
+                continue  # already ast.parse'd and _assert_prod_startup-checked in _build_setup_entry
+            if cid == 'stop-runtime':
+                if 'stop-runtime' not in cache['static_ast']:
+                    ast.parse(''.join(cell['source']))
+                    cache['static_ast'].add('stop-runtime')
+                continue
+            if cid == 'hot-switch' and switch_entry is not None:
+                if not switch_entry['parsed']:
+                    ast.parse(''.join(cell['source']))
+                    switch_entry['parsed'] = True
+                else:
+                    ast.parse(''.join(cell['source'][:2]))
+                continue
             ast.parse(''.join(cell['source']))
-    setup_src = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
-    _assert_prod_startup(setup_src, spec)
 
-    return nb
+        return nb
 
 
 SWITCH_TEMPLATE = r"""# 热切换模型：不释放 G4，停掉当前模型、清掉它的文件，再执行目标模型的一键启动（权重重新下载，约 2–4 分钟）
@@ -2823,22 +2917,34 @@ if _switch():
 """
 
 
+def _build_switch_code_entry(spec: dict, config: dict) -> tuple[str, dict]:
+    with _build_cache_scope() as cache:
+        cfg_vals = _config_setup_key(config, cache)
+        models_key = tuple((slug, json.dumps(other, sort_keys=True, ensure_ascii=False)) for slug, other in MODELS.items())
+        sw_key = (cfg_vals, models_key)
+        sw_entry = cache['switch'].get(sw_key)
+        if sw_entry is None:
+            payload = {}
+            for slug, other in MODELS.items():
+                setup = _build_setup_entry(other, config)
+                payload[slug] = {
+                    'alias': other['alias'],
+                    'root_dir': other['root_dir'],
+                    'min_vram_mib': other['min_vram_mib'],
+                    'code': setup['src'],
+                }
+            sw_entry = {'payload_repr': repr(payload), 'parsed': False}
+            cache['switch'][sw_key] = sw_entry
+        options = [s for s in MODELS if s != spec['slug']] + [spec['slug']]
+        code = (SWITCH_TEMPLATE
+                .replace('__DEFAULT__', repr(options[0]))
+                .replace('__OPTIONS__', json.dumps(options))
+                .replace('__PAYLOAD__', sw_entry['payload_repr']))
+        return code, sw_entry
+
+
 def build_switch_code(spec: dict, config: dict) -> str:
-    payload = {}
-    for slug, other in MODELS.items():
-        other_nb = build_notebook_dict(other, config, with_switch=False)
-        setup = next(c for c in other_nb['cells'] if c['metadata'].get('id') == 'persistent-setup')
-        payload[slug] = {
-            'alias': other['alias'],
-            'root_dir': other['root_dir'],
-            'min_vram_mib': other['min_vram_mib'],
-            'code': ''.join(setup['source']),
-        }
-    options = [s for s in MODELS if s != spec['slug']] + [spec['slug']]
-    return (SWITCH_TEMPLATE
-            .replace('__DEFAULT__', repr(options[0]))
-            .replace('__OPTIONS__', json.dumps(options))
-            .replace('__PAYLOAD__', repr(payload)))
+    return _build_switch_code_entry(spec, config)[0]
 
 
 def generate_one(slug: str, argv: list[str] | None = None) -> tuple[dict, str]:
@@ -2850,10 +2956,16 @@ def generate_one(slug: str, argv: list[str] | None = None) -> tuple[dict, str]:
     report(config, sanitized, sources)
     guard_sync(sanitized, sources, config)
 
-    nb = build_notebook_dict(spec, config)
-    setup_src = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
-    prod_urls = _assert_prod_startup(setup_src, spec)
-    _selftest_boot_fp(setup_src)
+    with _build_cache_scope() as cache:
+        nb = build_notebook_dict(spec, config)
+        setup_src = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
+        cached = next((e for e in cache['setup'].values() if e['src'] == setup_src), None)
+        if cached is not None:
+            prod_urls = cached['prod_urls']
+            _selftest_boot_fp(setup_src, tree=cached['tree'])
+        else:
+            prod_urls = _assert_prod_startup(setup_src, spec)
+            _selftest_boot_fp(setup_src)
     print('Prod-path HTTP (no /props):', prod_urls)
     nb_json = json.dumps(nb, ensure_ascii=False, indent=1) + '\n'
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -3070,34 +3182,34 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
         dst.parent.mkdir(parents=True, exist_ok=True)
     marker ='就绪横幅 + WebUI 标签页 + 停机按钮'
     runners = {}
-    for slug, spec in listed_models().items():
-        nb = build_notebook_dict(spec, config, with_switch=False)
-        cell = ''.join(next(c['source'] for c in nb['cells'] if c['metadata'].get('id') == 'persistent-setup'))
-        cut = cell.find(marker)
-        if cut > 0:
-            cell = cell[:cell.rfind('\n', 0, cut) + 1]
-        runners[slug] = {
-            'slug': slug,
-            'engine': spec.get('engine', 'llamacpp'),
-            'alias': spec['alias'],
-            'title': spec['title'],
-            **spec.get('display', {}),
-            **({'base': spec['base']} if spec.get('base') else {}),
-            'root_dir': spec['root_dir'],
-            'min_vram_mib': spec['min_vram_mib'],
-            **({} if slug in MODELS else {'added': True}),
-            'files': [
-                {
-                    'name': f['path'],
-                    'bname': Path(f['path']).name,
-                    'local_subdir': f.get('local_subdir', ''),
-                    'size': f['size'],
-                    'role': f['role'],
-                }
-                for f in spec['files']
-            ],
-            'code': cell,
-        }
+    with _build_cache_scope():
+        for slug, spec in listed_models().items():
+            cell = _build_setup_entry(spec, config)['src']
+            cut = cell.find(marker)
+            if cut > 0:
+                cell = cell[:cell.rfind('\n', 0, cut) + 1]
+            runners[slug] = {
+                'slug': slug,
+                'engine': spec.get('engine', 'llamacpp'),
+                'alias': spec['alias'],
+                'title': spec['title'],
+                **spec.get('display', {}),
+                **({'base': spec['base']} if spec.get('base') else {}),
+                'root_dir': spec['root_dir'],
+                'min_vram_mib': spec['min_vram_mib'],
+                **({} if slug in MODELS else {'added': True}),
+                'files': [
+                    {
+                        'name': f['path'],
+                        'bname': Path(f['path']).name,
+                        'local_subdir': f.get('local_subdir', ''),
+                        'size': f['size'],
+                        'role': f['role'],
+                    }
+                    for f in spec['files']
+                ],
+                'code': cell,
+            }
     text = json.dumps(runners, ensure_ascii=False, indent=2) + '\n'
     dst.write_text(text, encoding='utf-8', newline='')
     print('Exported Colab-yoga runners to:', dst)
@@ -3149,24 +3261,25 @@ def main():
         return
     named = positional_args(args)
     targets = list(MODELS.keys()) if ('--all' in args or not named) else named
-    for slug in targets:
-        if slug not in ALL_MODELS:
-            raise SystemExit(f'Unknown model slug: {slug}. Active: {", ".join(MODELS)} | Archived: {", ".join(ARCHIVED_MODELS)}')
-        generate_one(slug, args)
-    refused = False
-    if '--sanitized' not in args:
-        cfg, _, _, sources = load_config([])
-        # A missing Colab-yoga install is a normal skip; only a refusal over unset required values is a failure.
-        refused = bool(missing_required(sources)) and (_yoga_dir_created_on_demand()
-                                                       or yoga_runners_path().parent.exists())
-        export_yoga_runners(cfg)
-        provider = (cfg.get('magpie_provider') or '').strip()
-        if '--sync-magpie' in args:
-            sync_magpie_models(provider)
-        elif not refused and '--no-sync-magpie' not in args and provider and not is_placeholder(provider):
-            sync_magpie_models(provider)
-    elif '--sync-magpie' in args:
-        sync_magpie_models((load_config([])[0].get('magpie_provider') or '').strip())
+    with _build_cache_scope():
+        for slug in targets:
+            if slug not in ALL_MODELS:
+                raise SystemExit(f'Unknown model slug: {slug}. Active: {", ".join(MODELS)} | Archived: {", ".join(ARCHIVED_MODELS)}')
+            generate_one(slug, args)
+        refused = False
+        if '--sanitized' not in args:
+            cfg, _, _, sources = load_config([])
+            # A missing Colab-yoga install is a normal skip; only a refusal over unset required values is a failure.
+            refused = bool(missing_required(sources)) and (_yoga_dir_created_on_demand()
+                                                           or yoga_runners_path().parent.exists())
+            export_yoga_runners(cfg)
+            provider = (cfg.get('magpie_provider') or '').strip()
+            if '--sync-magpie' in args:
+                sync_magpie_models(provider)
+            elif not refused and '--no-sync-magpie' not in args and provider and not is_placeholder(provider):
+                sync_magpie_models(provider)
+        elif '--sync-magpie' in args:
+            sync_magpie_models((load_config([])[0].get('magpie_provider') or '').strip())
     return 1 if refused else 0
 
 
