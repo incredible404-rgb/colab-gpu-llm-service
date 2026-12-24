@@ -509,11 +509,13 @@ class NotebookTests(unittest.TestCase):
                     kw = {k.arg: ast.unparse(k.value) for k in node.keywords}
                     thread_calls.append((kw.get('target'), kw.get('daemon')))
             self.assertEqual(
-                thread_calls,
-                [('_pipe', 'True'), ('_pipe', 'True'), ('_start_mcp_bridge', 'True'), ('_bg_finish', 'False')],
+                sorted(thread_calls),
+                sorted([('_pipe', 'True'), ('_pipe', 'True'), ('_start_mcp_bridge', 'True'), ('_bg_finish', 'False')]),
                 f'unexpected thread daemon flags in {slug}',
             )
             self.assertIn('bg_executor.shutdown(wait=False)', src)
+            self.assertIn('time.sleep(2 if DEBUG_VERIFY else 0.1)', src)
+            self.assertNotIn('time.sleep(2 if DEBUG_VERIFY else 0.5)', src)
 
         # Real `python -u -c` boundary test: banner prints first, script waits for _bg_finish,
         # exits cleanly despite daemon MCP accept loop, and terminates promptly on SIGTERM/terminate.

@@ -1486,7 +1486,7 @@ else:
                 raise RuntimeError((ROOT / 'server.log').read_text(errors='replace')[-3500:])
             if health():
                 break
-            time.sleep(2 if DEBUG_VERIFY else 0.5)
+            time.sleep(2 if DEBUG_VERIFY else 0.1)
         else:
             _stop_llama_servers()
             raise RuntimeError(f'模型加载超时，请查看 {{ROOT}}/server.log')
@@ -1657,7 +1657,7 @@ else:
                 raise RuntimeError((ROOT / 'server.log').read_text(errors='replace')[-3500:])
             if health():
                 break
-            time.sleep(2 if DEBUG_VERIFY else 0.5)
+            time.sleep(2 if DEBUG_VERIFY else 0.1)
         else:
             proc.terminate()
             raise RuntimeError(f'模型加载超时，请查看 {{ROOT}}/server.log')
@@ -2537,7 +2537,7 @@ else:
                             raise RuntimeError((ROOT / 'server.log').read_text(errors='replace')[-3500:])
                         if health():
                             break
-                        time.sleep(0.5)
+                        time.sleep(0.1)
                     else:
                         raise RuntimeError('模型加载超时，请查看 %s/server.log' % ROOT)
                 _warmup_cuda()
