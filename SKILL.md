@@ -57,7 +57,7 @@ cd scripts && python -X utf8 -m unittest discover -p "test_*.py"                
 
 ## 3. 模型索引与参考分流
 
-内核支持 `llama.cpp b13665`（CUDA 12.8，`--moe-cache-fit`）与 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` + `DFlash2`）及 Tailscale 1.106.3，进程组记于 `/content/.llm_8081.pgid`。
+内核支持 `llama.cpp b13665`（CUDA 12.8，`--moe-cache-fit`）与 `Strata v0.2.42`（`control 0.1.94` + `engine 0.1.94` + `DFlash2`）及 Tailscale 1.106.3，进程组记于 `/content/.llm_8081.pgid`。
 
 | 现役 `slug` | 服务端 `alias` | 参考文档 |
 |---|---|---|

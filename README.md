@@ -65,7 +65,7 @@ flowchart LR
 
 ## 投机解码与采样参数
 
-`llama.cpp b13665`（含 `--moe-cache-fit` 动态专家缓存）以 `--spec-type draft-mtp` 启用投机解码；超大 MoE 模型还可通过原生集成的 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` + `DFlash2`）将热专家常驻 96 GB 显存、其余专家放入 176 GiB DDR5 内存。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen3.8-Flash-Next Strata 与高位宽配置](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
+`llama.cpp b13665`（含 `--moe-cache-fit` 动态专家缓存）以 `--spec-type draft-mtp` 启用投机解码；超大 MoE 模型还可通过原生集成的 `Strata v0.2.42`（`control 0.1.94` + `engine 0.1.94` + `DFlash2`）将热专家常驻 96 GB 显存、其余专家放入 176 GiB DDR5 内存。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen3.8-Flash-Next Strata 与高位宽配置](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
 
 ## Tailscale Service 私网固定入口
 
