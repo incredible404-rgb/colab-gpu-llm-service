@@ -16,7 +16,7 @@ The runtime is disposable and `/content` is wiped on every new session, so every
 | Piece | Problem it solves |
 |---|---|
 | **Primary:** Headless Colab CLI + 30 s kernel heartbeat (`colab_cli.py`, `colab_keepalive.py`) | Starts/stops G4 from the terminal with no browser tab; a 30 s `colab exec` heartbeat prevents CLI 0.7.5's 21–35 min idle reclamation, paired with a 45-min `/slots` idle auto-stop |
-| Production fast-boot kernel & post-load `tmpfs` reclamation (`colab_kernel.py`) | `DEBUG_VERIFY = False` skips startup probes, polls `/health` every 0.5 s, warms up in the background, and frees GPU-only `/dev/shm` shard copies after load to grow `--cache-ram` to 16–64 GiB |
+| Production fast-boot kernel & post-load `tmpfs` reclamation (`colab_kernel.py`) | `DEBUG_VERIFY = False` skips startup probes, polls `/health` every 0.1 s, prints the ready banner first, and finishes CUDA warmup, GPU-only `/dev/shm` shard reclamation (growing `--cache-ram` to 16–64 GiB) and Tailscale setup in a background thread that standalone runner scripts wait for before exiting |
 | DDR5 `tmpfs` RAM disk with 32-way direct writes | Colab's persistent disk caps writes at roughly 200-350 MiB/s; a 95 GB model would take minutes longer than it needs to |
 | `MAP_POPULATE` zero-copy mapping of the PLE table | Removes a second memory copy and page faults during inference |
 | `llama.cpp` MTP speculative decoding | Draft-head speculation tuned for code, tool calls and long-form writing |
@@ -209,7 +209,7 @@ The `<YOUR_...>` values in the example file are placeholders, not usable values;
 | `PLAYWRITER_ENTRY` | Path of Playwriter's `dist/index.js`; default is the global npm prefix |
 | `HF_TOKEN` | Optional. Hugging Face token forwarded to the runtime for gated or rate-limited weights. All active models use public weights |
 | `COLAB_KEEPALIVE_BEAT` | `exec` makes each heartbeat start `colab exec` again (default: run in the daemon, falling back on failure) |
-| `COLAB_UPDATE_CHECK` | Set to `0` to turn the update notice off. By default `colab_cli.py` asks GitHub at most once a day for the version number of the latest release and prints one line on stderr (with the command to update) when there is a newer one; it only tells, nothing is pulled or changed |
+| `COLAB_UPDATE_CHECK` | Set to `0` to turn the update notice off. By default `colab_cli.py` (except `--help`) asks GitHub at most once a day for the version number of the latest release and prints one line on stderr (with the command to update) when there is a newer one; a fresh cache skips spawning `git` until the local clone changes; it only tells, nothing is pulled or changed |
 
 ### Command cheat sheet
 
@@ -224,6 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # option
 
 python -X utf8 scripts/colab_kernel.py --list             # active and archived models
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # HF pre-flight for a new model
+python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # export Colab-yoga runners only (no notebooks)
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # generate every active notebook and export the Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # fallback track: cloud ledger + current assignments
 python -X utf8 scripts/colab_meter.py stop --all          # fallback track: kill and print the two-track bill
@@ -242,7 +243,7 @@ Division of labour: new instance or new model -> this repo's `colab_cli.py start
 **Make Colab-yoga see this repo's models (runners, three fixed steps):**
 
 1. Install Colab-yoga to `%LOCALAPPDATA%\Programs\Colab-yoga`, or unzip the portable build anywhere; no environment variable is needed either way: runners go to Colab-yoga's per-user data folder `%LOCALAPPDATA%\Colab-yoga` (created if missing), and an older copy already in `%LOCALAPPDATA%\Programs\Colab-yoga` or in the `appDir` of `install.json` is refreshed too. The same folder gets `local_mcp_bridge.json` with the absolute path of this clone's `scripts/local_mcp.py`. Set `COLAB_YOGA_DIR` only to put them elsewhere (it wins).
-2. Run `python -X utf8 scripts/colab_kernel.py --all`; the output must contain a line `Exported Colab-yoga runners to: <path>`. `skipped exporting runners` means neither `LOCALAPPDATA` nor `COLAB_YOGA_DIR` is set and the install folder does not exist; `Refused to export Colab-yoga runners: missing ...` (exit code 1) means one of the four required values is unset, fix `.secrets.json` / the environment first, no runners with placeholders are written.
+2. Run `python -X utf8 scripts/colab_kernel.py --runners-only` (use `--all` only if you also want local private notebooks); the output must contain a line `Exported Colab-yoga runners to: <path>`. `skipped exporting runners` means neither `LOCALAPPDATA` nor `COLAB_YOGA_DIR` is set and the install folder does not exist; `Refused to export Colab-yoga runners: missing ...` (exit code 1) means one of the four required values is unset, fix `.secrets.json` / the environment first, no runners with placeholders are written.
 3. Re-run step 2 after editing `.secrets.json` (keys, tailnet, file-bridge IP, system prompt): the values inside the runners were baked in when it was generated. `colab_kernel_runners.json` holds real keys, never commit it.
 
 `colab_cli.py yoga ...` reports the expected install location when it cannot find the app, and `COLAB_YOGA_DIR` points it at a custom directory.
@@ -324,6 +325,7 @@ python -X utf8 check_local_mcp_bind.py
 | `scripts/make_g4_huihui_v2_notebook.py`, `make_31b_gemma4_notebook.py`, `make_27b_rvn_notebook.py`, `make_glm53_flash_notebook.py`, `make_qwen4_35b_notebook.py`, `make_qwen4_35b_unbound_notebook.py` | notebook generator entries for the active models |
 | `scripts/make_g4_fn_notebook.py`, `make_g4_fn_nl_notebook.py` | generator entries for the archived `qwen38-fn` / `qwen38-fn-nl` |
 | `scripts/bench_ab.py` | A/B benchmark against a running service (decode / recall / tools / compare) |
+| `scripts/bench_local.py` | offline local benchmark (export/build, CLI cold start, keep-alive cycle, optional `--tests`) in `common.py`-compatible JSON |
 | `scripts/colab_sync.py` | FALLBACK: push/run cells in Colab Web (BrowserMCP→Playwriter→PW), /tun/m release |
 | `scripts/colab_meter.py` | FALLBACK: zero-OAuth status / start / stop CLI with two-track CU bill |
 | `scripts/colab_pw.mjs` | Playwriter fallback backend (supports the __ANY__ tab mode) |

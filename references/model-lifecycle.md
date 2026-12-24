@@ -22,7 +22,7 @@ python -X utf8 scripts/add_model.py remove <slug>                 # 移除（自
    - **模板族（`template_family`）与转义红线**：`'qwen38_fn'`（剥离 Unsloth `high -> xhigh` 再打四档中文思考补丁）、`'qwen4'`（映射 `medium` 到原生 `high`）、`'gemma4'`（`enable_thinking` 默认改 true）、`'glm5_next'` / `'qwen35'` / `'nemotron'`。在 `colab_kernel.py` 的 `oneclick_code = f"""..."""` 中新增模板匹配字符串时，Jinja 里的 `\n` 必须写成 **4 个反斜杠 `\\\\n`**。
 2. **登记进 `MODELS`**：新增 `<slug>`（`base` 填最初基模 HF 仓库名供 Colab-yoga 归类），按需新增薄入口 `scripts/make_<name>_notebook.py` 与 `references/<name>.md`。`drive_key` 由 `generate_one` 自动注册并写入 `.secrets.json`，无需手改 `secrets_config.py`。
 3. **跑本地单测**：`cd scripts && python -X utf8 -m unittest discover -p "test_*.py" -v`（覆盖全部 `MODELS`/`ARCHIVED_MODELS` AST 语法、生产零探针、启动指纹、模板补丁与文档同步校验）。
-4. **一键生成并分发**：`python -X utf8 scripts/colab_kernel.py --all`（配了 `magpie_provider` 且本机有 `magpie` 时自动同步 Magpie 规格、上下文、视觉与推理档位；加 `--no-sync-magpie` 可跳过）。改动模型/引擎/上下文/视觉/推理档后，核验 `magpie model specs` 与 `magpie model efforts` 一致。Colab 会话在跑时不要重跑生成；跑完 `git status` 确认无私有构建进暂存。
+4. **一键生成并分发**：`python -X utf8 scripts/colab_kernel.py --all`（配了 `magpie_provider` 且本机有 `magpie` 时自动同步 Magpie 规格、上下文、视觉与推理档位；加 `--no-sync-magpie` 可跳过；若只需刷新 Colab-yoga runners 而不重写 notebook，用 `--runners-only`）。改动模型/引擎/上下文/视觉/推理档后，核验 `magpie model specs` 与 `magpie model efforts` 一致。Colab 会话在跑时不要重跑生成；跑完 `git status` 确认无私有构建进暂存。
 
 ## 3. 归档与恢复
 

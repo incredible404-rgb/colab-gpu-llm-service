@@ -16,7 +16,7 @@ Colab 运行时是一次性的，每次新会话都会清空 `/content`，因此
 | 组件 | 解决的问题 |
 |---|---|
 | **主力轨道：** 无头 Colab CLI + 30 秒内核心跳（`colab_cli.py`、`colab_keepalive.py`） | 在终端直接启停 G4，无需打开浏览器标签页；30 秒 `colab exec` 心跳防止 CLI 0.7.5 的 21–35 分钟闲置回收，配合 45 分钟 `/slots` 无推理自动关停 |
-| 生产级极速启动内核与加载后 `tmpfs` 内存回收（`colab_kernel.py`） | `DEBUG_VERIFY = False` 跳过启动探针，每 0.5 秒轮询 `/health`，后台异步预热，并在加载完成后释放仅驻留 GPU 的 `/dev/shm` 分片副本，将 `--cache-ram` 扩大至 16–64 GiB |
+| 生产级极速启动内核与加载后 `tmpfs` 内存回收（`colab_kernel.py`） | `DEBUG_VERIFY = False` 跳过启动探针，每 0.1 秒轮询 `/health`，先出就绪横幅并在后台完成预热、释放仅驻留 GPU 的 `/dev/shm` 分片副本（将 `--cache-ram` 扩大至 16–64 GiB）与 Tailscale 收尾（独立脚本模式下会等收尾完成再退出） |
 | DDR5 `tmpfs` 内存盘 + 32 路并发直写 | Colab 持久盘写入上限约 200–350 MiB/s；写一个 95 GB 的模型会平白多花好几分钟 |
 | PLE 嵌入表 `MAP_POPULATE` 零拷贝映射 | 消除推理期间的二次内存拷贝与缺页中断（page fault） |
 | `llama.cpp` MTP 投机解码 | 针对代码、工具调用与长文写作调优的 MTP 草稿头投机解码 |
@@ -209,7 +209,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 | `PLAYWRITER_ENTRY` | Playwriter 的 `dist/index.js` 路径；默认是全局 npm 前缀下的位置 |
 | `HF_TOKEN` | 可选。转发到运行时的 Hugging Face 令牌；现役模型都是公开权重，不需要，仅受限或限速的模型才用 |
 | `COLAB_KEEPALIVE_BEAT` | 设为 `exec` 时心跳改回每拍起一次 `colab exec`（默认在守护进程内执行，失败自动回退） |
-| `COLAB_UPDATE_CHECK` | 设为 `0` 关闭更新提示。默认 `colab_cli.py` 每天最多向 GitHub 询问一次最新发布的版本号，有新版本时在 stderr 提示一行（附更新命令）；只提示，不拉取、不改动任何文件 |
+| `COLAB_UPDATE_CHECK` | 设为 `0` 关闭更新提示。默认 `colab_cli.py`（`--help` 除外）每天最多向 GitHub 询问一次最新发布的版本号，有新版本时在 stderr 提示一行（附更新命令）；缓存新鲜时不重复起 `git` 子进程，本地更新版本后立即重新核对；只提示，不拉取、不改动任何文件 |
 
 ### 常用命令速查
 
@@ -224,6 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # 可选
 
 python -X utf8 scripts/colab_kernel.py --list             # 现役与归档模型
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # 新模型 HF 预检
+python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # 只导出 Colab-yoga runners（不写 Notebook）
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # 生成全部现役 Notebook 并导出 Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # 后备轨道：云端账本 + 当前分配
 python -X utf8 scripts/colab_meter.py stop --all          # 后备轨道：强杀并打印双轨账单
@@ -242,7 +243,7 @@ cd scripts && python -X utf8 -m unittest discover -p "test_*.py"   # 全部单�
 **让 Colab-yoga 认得本仓库的模型（runners，固定三步）：**
 
 1. 安装版装到 `%LOCALAPPDATA%\Programs\Colab-yoga`，免安装版解压到任意目录即可，都不需要设环境变量：runners 默认写到 Colab-yoga 的用户数据目录 `%LOCALAPPDATA%\Colab-yoga`（不存在会自动创建），并顺带刷新 `%LOCALAPPDATA%\Programs\Colab-yoga` 或 `install.json` 的 `appDir` 里已有的旧副本；同目录还会写 `local_mcp_bridge.json`，告诉 Colab-yoga 本仓库 `scripts/local_mcp.py` 的绝对路径。只有想放到别处时才设 `COLAB_YOGA_DIR`（以它为准）。
-2. 运行 `python -X utf8 scripts/colab_kernel.py --all`，输出里必须有一行 `Exported Colab-yoga runners to: <路径>`；出现 `skipped exporting runners` 说明 `LOCALAPPDATA` 与 `COLAB_YOGA_DIR` 都没设且安装目录不存在；出现 `Refused to export Colab-yoga runners: missing ...`（退出码 1）说明必填四项里有没填的，先补 `.secrets.json` / 环境变量，不会写出带占位符的 runners。
+2. 运行 `python -X utf8 scripts/colab_kernel.py --runners-only`（如同时要生成本地私有 Notebook 再用 `--all`），输出里必须有一行 `Exported Colab-yoga runners to: <路径>`；出现 `skipped exporting runners` 说明 `LOCALAPPDATA` 与 `COLAB_YOGA_DIR` 都没设且安装目录不存在；出现 `Refused to export Colab-yoga runners: missing ...`（退出码 1）说明必填四项里有没填的，先补 `.secrets.json` / 环境变量，不会写出带占位符的 runners。
 3. 改了 `.secrets.json`（密钥、tailnet、文件桥 IP、系统提示）后重跑第 2 步，runners 里的值是生成时写死的。`colab_kernel_runners.json` 含真实密钥，不要提交。
 
 `colab_cli.py yoga ...` 找不到安装时会报出安装位置，也可用 `COLAB_YOGA_DIR` 指向自定义目录。
@@ -324,6 +325,7 @@ python -X utf8 check_local_mcp_bind.py
 | `scripts/make_g4_huihui_v2_notebook.py`、`make_31b_gemma4_notebook.py`、`make_27b_rvn_notebook.py`、`make_glm53_flash_notebook.py`、`make_qwen4_35b_notebook.py`、`make_qwen4_35b_unbound_notebook.py` | 各现役模型的 Notebook 生成入口 |
 | `scripts/make_g4_fn_notebook.py`、`make_g4_fn_nl_notebook.py` | 归档模型 `qwen38-fn` / `qwen38-fn-nl` 的生成入口 |
 | `scripts/bench_ab.py` | 对在跑的服务做 A/B 基准（decode / recall / tools / compare） |
+| `scripts/bench_local.py` | 离线本地性能基准（生成/导出、CLI 冷启动、保活单拍、可选 `--tests`），输出 `common.py` 兼容 JSON |
 | `scripts/colab_sync.py` | 后备轨道：Colab 网页推送与单元格执行（BrowserMCP→Playwriter→PW）及 /tun/m 释放 |
 | `scripts/colab_meter.py` | 后备轨道：零 OAuth status / start / stop CLI 与双轨 CU 账单 |
 | `scripts/colab_pw.mjs` | Playwriter 后备后端（支持 __ANY__ 标签页复用模式） |

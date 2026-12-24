@@ -62,7 +62,7 @@ python -X utf8 scripts/colab_cli.py start > start.log 2>&1 &
 ### 导出 Colab-yoga runners（固定三步）
 
 1. 安装版装到 `%LOCALAPPDATA%\Programs\Colab-yoga`（macOS：`~/Library/Application Support/Programs/Colab-yoga`），免安装版解压任意目录均无需设环境变量：runners 默认写到 `%LOCALAPPDATA%\Colab-yoga`（macOS：`~/Library/Application Support/Colab-yoga`），同时刷新安装目录或 `install.json` 的 `appDir` 旧副本，并写 `local_mcp_bridge.json`（指向本仓库 `scripts/local_mcp.py`）。仅自定义位置时设 `COLAB_YOGA_DIR`。
-2. 跑 `python -X utf8 scripts/colab_kernel.py --all`，确认输出 `Exported Colab-yoga runners to: <路径>`。报 `skipped` 回到第 1 步；报 `Refused ... missing` 先补 `.secrets.json`。
+2. 跑 `python -X utf8 scripts/colab_kernel.py --runners-only`（需同时生成本地私有 notebook 再用 `--all`），确认输出 `Exported Colab-yoga runners to: <路径>`。报 `skipped` 回到第 1 步；报 `Refused ... missing` 先补 `.secrets.json`。
 3. 改过 `.secrets.json` 后必须重跑第 2 步刷新写死的 runners（含真实密钥，绝不提交）。
 
 ## 幽灵 `[?]` 实例与后备浏览器驱动
