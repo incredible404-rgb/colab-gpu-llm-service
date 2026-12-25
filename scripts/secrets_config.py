@@ -60,7 +60,7 @@ FIELDS = {
     'webui_system_prompt': ('WEBUI_SYSTEM_PROMPT', ''),
     # Local "Colab Notebooks" folder generated notebooks are mirrored to; empty = never mirror.
     'notebooks_dir': ('COLAB_NOTEBOOKS_DIR', ''),
-    # Id of the Magpie provider --sync-magpie keeps in step with MODELS; empty = --sync-magpie is skipped.
+    # Id of the Magpie provider synced with the currently loaded model (by colab_cli.py / --sync-magpie); empty = skipped.
     'magpie_provider': ('MAGPIE_PROVIDER', ''),
 }
 

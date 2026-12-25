@@ -269,6 +269,7 @@ class StopScopeTests(unittest.TestCase):
                 mock.patch.object(colab_cli, 'unassign_endpoints',
                                   side_effect=lambda eps: released.append(list(eps)) or True), \
                 mock.patch.object(colab_cli.subprocess, 'run', side_effect=AssertionError('no subprocess in stop')), \
+                mock.patch.object(colab_cli, '_sync_magpie'), \
                 mock.patch.object(colab_cli, '_release_leftovers',
                                   side_effect=lambda u: leftovers.append(u) or {**u, 'active': 0, 'rate': 0.0}), \
                 quiet() as out:

@@ -197,7 +197,7 @@ The first four are required by `start`; a missing one (or one that is still a `<
 | `*_drive_id` (one per active model) | Optional. Drive file ID of that model's notebook, needed only for `--sync-colab`; `colab_kernel.py` resolves and writes it back from the local Drive client database when generating. For Qwen4, use `qwen4_35b_drive_id` or `QWEN4_35B_DRIVE_ID` |
 | `webui_system_prompt` | Optional. Default system prompt written into the WebUI config; empty (none) by default. `file:<path>` reads it from that file (`~` expanded), so a long prompt need not sit in JSON |
 | `notebooks_dir` | Optional. Drive "Colab Notebooks" folder that private notebooks are additionally mirrored into; no mirroring by default |
-| `magpie_provider` | Optional. Id of the Magpie provider that `--sync-magpie` keeps in step with the active models; `--sync-magpie` is skipped with a hint when unset |
+| `magpie_provider` | Optional. Id of the Magpie provider synced with the currently loaded model by `colab_cli.py` and explicit `--sync-magpie` (cleared when nothing is loaded); skipped with a hint when unset |
 | `browsermcp_bridge` | Optional. Path of a BrowserMCP bridge script, the first browser-driver tier of the fallback track; unset means Playwriter / playwright-cli directly |
 
 The `<YOUR_...>` values in the example file are placeholders, not usable values; the optional keys (`service_name` and after) are not in the example file, add them when needed; an optional key written as `""` counts as unset. Each field can also come from an environment variable: `LLAMA_API_KEY`, `TS_CLIENT_ID`, `TS_CLIENT_SECRET`, `TAILNET_FQDN`, `LOCAL_TAILSCALE_IP`, plus `G4HUIHUI_DRIVE_ID`, `GEMMA31B_DRIVE_ID`, `RVN27B_DRIVE_ID`, `GLM53_DRIVE_ID`, `WEBUI_SYSTEM_PROMPT`, `COLAB_NOTEBOOKS_DIR`, `MAGPIE_PROVIDER`, `COLAB_BROWSERMCP_BRIDGE`. Resolution order is `.secrets.json`, then environment, then a placeholder (empty for optional settings). Other tunables:
@@ -224,7 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # option
 
 python -X utf8 scripts/colab_kernel.py --list             # active and archived models
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # HF pre-flight for a new model
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # export Colab-yoga runners only (no notebooks)
+python -X utf8 scripts/colab_kernel.py --runners-only              # export Colab-yoga runners only (no notebooks)
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # generate every active notebook and export the Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # fallback track: cloud ledger + current assignments
 python -X utf8 scripts/colab_meter.py stop --all          # fallback track: kill and print the two-track bill

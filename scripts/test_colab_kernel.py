@@ -421,6 +421,7 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
 
         with mock.patch.object(ck, '_assert_prod_startup', wraps=ck._assert_prod_startup) as check_prod, \
+                mock.patch.object(ck, 'listed_models', return_value=dict(ck.MODELS)), \
                 tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
             with ck._build_cache_scope():
                 for other in ck.MODELS.values():
@@ -557,38 +558,38 @@ class MagpieSyncTests(unittest.TestCase):
             ck.sync_magpie_models('')
         self.assertIn('magpie_provider is not set', out.getvalue())
 
-    def test_sync_keeps_models_outside_registry_and_prunes_archived(self):
-        listed = '  gw/Old-Model  low/medium\n  gw/Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS  low\n  other/x\n'
-        specs = '  gw/*  context 500000\n  gw/Custom-External  context 500000\n'
+    def test_sync_exposes_only_probed_active_model_or_none_and_resets_stale_specs(self):
+        spec = next(iter(ck.MODELS.values()))
+        specs = f"  gw/*  context 500000\n  gw/Custom-External  context 500000\n  gw/{spec['alias']}  context 262144\n"
         calls = []
 
         def fake_run(argv, **kw):
             calls.append(argv[-1])
-            if argv[-1].endswith('model list'):
-                out = listed
-            elif argv[-1].endswith('model specs'):
-                out = specs
-            else:
-                out = ''
+            out = specs if argv[-1].endswith('model specs') else ''
             return subprocess.CompletedProcess(argv, 0, stdout=out)
 
         with mock.patch.object(ck, '_magpie_launcher', return_value=('bash', '-lc')), \
+                mock.patch.object(ck, '_probe_active_model_alias', return_value=spec['alias']), \
                 mock.patch.object(ck.subprocess, 'run', side_effect=fake_run):
-            ck.sync_magpie_models('gw')
+            ck.sync_magpie_models('gw', config=CFG)
         replace = next(c for c in calls if 'provider models gw' in c).split()
-        self.assertIn('Old-Model', replace)
-        self.assertIn('Custom-External', replace)
-        self.assertNotIn('Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS', replace)
-        self.assertNotIn('*', replace)
-        for spec in ck.MODELS.values():
-            self.assertIn(spec['alias'], replace)
-            told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
-            self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
+        self.assertEqual(replace[-2:], ['gw', spec['alias']])
+        told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
+        self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
+        self.assertTrue(any('model spec gw/Custom-External --reset' in c for c in calls))
+        self.assertFalse(any("gw/*" in c and '--reset' in c for c in calls))
+
+        calls.clear()
+        with mock.patch.object(ck, '_magpie_launcher', return_value=('bash', '-lc')), \
+                mock.patch.object(ck, '_probe_active_model_alias', return_value=''), \
+                mock.patch.object(ck.subprocess, 'run', side_effect=fake_run):
+            ck.sync_magpie_models('gw', config=CFG)
+        self.assertTrue(any('provider models gw none' in c for c in calls))
+        self.assertTrue(any(f"model spec gw/{spec['alias']} --reset" in c for c in calls))
         self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
                          dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
                                         'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
                                         'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
-        self.assertEqual(len(replace), len(set(replace)))
 
 
 class ModelProvenanceTests(unittest.TestCase):
