@@ -197,7 +197,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 | `*_drive_id`（每个现役模型一项） | 可选。该模型 Notebook 在你 Google Drive 里的文件 ID，仅 `--sync-colab` 需要；`colab_kernel.py` 生成时会从本机 Drive 客户端数据库自动解析并回填。Qwen4 的键名为 `qwen4_35b_drive_id`，也可使用环境变量 `QWEN4_35B_DRIVE_ID` |
 | `webui_system_prompt` | 可选。写进 WebUI 配置的默认系统提示，默认为空（不设）。写成 `file:<路径>` 则从该文件读取（支持 `~`），长提示不必塞进 JSON |
 | `notebooks_dir` | 可选。生成私有 Notebook 后额外镜像到的 Drive “Colab Notebooks”目录，默认不镜像 |
-| `magpie_provider` | 可选。由 `colab_cli.py`（启停时）和显式 `--sync-magpie` 同步当前已加载模型的 Magpie provider id（未加载时清空暴露列表与单模型 spec）；未设时跳过并提示 |
+| `magpie_provider` | 可选（旧配置兼容保留）。推荐直接安装 [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) 自带的原生动态插件 `plugins/magpie-colab-yoga`，由 Magpie 自己探测当前已加载模型（未加载时为 0 个），不再改写 `providers.json` |
 | `browsermcp_bridge` | 可选。BrowserMCP 桥脚本路径，后备轨道的第一档驱动；不设则直接用 Playwriter / playwright-cli |
 
 示例文件里的 `<YOUR_...>` 是占位符，不是可用值；可选字段（`service_name` 及之后）不在示例文件里，需要时手动加键，写成 `""` 等同于没填。每个字段也可通过环境变量传入：`LLAMA_API_KEY`、`TS_CLIENT_ID`、`TS_CLIENT_SECRET`、`TAILNET_FQDN`、`LOCAL_TAILSCALE_IP`，以及 `G4HUIHUI_DRIVE_ID`、`GEMMA31B_DRIVE_ID`、`RVN27B_DRIVE_ID`、`GLM53_DRIVE_ID`、`WEBUI_SYSTEM_PROMPT`、`COLAB_NOTEBOOKS_DIR`、`MAGPIE_PROVIDER`、`COLAB_BROWSERMCP_BRIDGE`。读取优先级依次为：`.secrets.json` -> 环境变量 -> 占位符（可选项则为空）。其他可调环境变量：

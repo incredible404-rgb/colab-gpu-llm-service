@@ -2839,8 +2839,12 @@ def _run_magpie(launcher: tuple[str, ...], *args: str, **kw) -> subprocess.Compl
     return subprocess.run(argv, **kw)
 
 
+MAGPIE_PLUGIN_NAME = 'magpie-colab-yoga'
+MAGPIE_PLUGIN_PROVIDER = 'colab-yoga'
+
+
 def model_magpie_spec(spec: dict) -> dict:
-    """Canonical Magpie metadata exported into runners and applied when a model loads."""
+    """Canonical Magpie metadata exported into runners for the native magpie-colab-yoga plugin."""
     ctx = int(spec.get('context') or CONTEXT_TOKENS)
     return {
         'context': ctx,
@@ -2850,112 +2854,45 @@ def model_magpie_spec(spec: dict) -> dict:
     }
 
 
-def _magpie_spec_aliases(launcher: tuple[str, ...], provider: str) -> list[str]:
-    prefix = provider + '/'
-    specs = _run_magpie(launcher, 'model', 'specs', capture_output=True, text=True, encoding='utf-8', check=True).stdout
-    found = []
-    for line in specs.splitlines():
-        parts = line.split()
-        if parts and parts[0].startswith(prefix):
-            model_id = parts[0][len(prefix):]
-            if model_id and model_id != '*' and model_id not in found:
-                found.append(model_id)
-    return found
-
-
-def _magpie_exposed_aliases(launcher: tuple[str, ...], provider: str) -> list[str]:
-    prefix = provider + '/'
-    shown = _run_magpie(launcher, 'provider', provider, capture_output=True, text=True, encoding='utf-8', check=True).stdout
-    found = []
-    for line in shown.splitlines():
-        parts = line.split()
-        if parts and parts[0].startswith(prefix):
-            model_id = parts[0][len(prefix):]
-            if model_id and model_id != '*' and model_id not in found:
-                found.append(model_id)
-    return found
-
-
-def _probe_active_model_alias(config: dict) -> str | None:
-    """Return the alias currently served on Tailscale, '' when confirmed offline/unloaded, or None when unconfigured."""
-    fqdn = (config.get('tailnet_fqdn') or '').strip()
-    if is_placeholder(fqdn):
-        return None
-    import urllib.error as _ue
-    import urllib.request as _ur
-
-    opener = _ur.build_opener(_ur.ProxyHandler({}))
-    base = f'http://{fqdn}:443'
+def magpie_plugin_linked(provider: str = MAGPIE_PLUGIN_PROVIDER, home: Path | None = None) -> bool:
+    """True when the native magpie-colab-yoga plugin is installed, enabled, and signed in."""
+    base = (home if home is not None else Path.home()) / '.config' / 'magpie'
     try:
-        with opener.open(base + '/health', timeout=4) as resp:
-            if resp.status != 200:
-                return ''
-            body = json.loads(resp.read().decode('utf-8') or '{}')
-            if isinstance(body, dict) and body.get('loaded') is False:
-                return ''
-    except (_ue.HTTPError, _ue.URLError, TimeoutError, OSError, ValueError):
-        return ''
-    headers = {}
-    api_key = (config.get('api_key') or '').strip()
-    if api_key and not is_placeholder(api_key):
-        headers['Authorization'] = 'Bearer ' + api_key
+        plugins = json.loads((base / 'plugins.json').read_text(encoding='utf-8')).get('plugins') or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    enabled = False
+    for entry in plugins:
+        if not isinstance(entry, dict) or entry.get('off'):
+            continue
+        spec = str(entry.get('spec') or '').replace('\\', '/').rstrip('/')
+        if spec == MAGPIE_PLUGIN_NAME or spec.endswith('/' + MAGPIE_PLUGIN_NAME):
+            enabled = True
+            break
+    if not enabled:
+        return False
     try:
-        req = _ur.Request(base + '/v1/models', headers=headers)
-        with opener.open(req, timeout=4) as resp:
-            data = json.loads(resp.read().decode('utf-8') or '{}').get('data') or []
-            if data and isinstance(data[0], dict):
-                return str(data[0].get('id') or '').strip()
-    except (_ue.HTTPError, _ue.URLError, TimeoutError, OSError, ValueError):
-        return ''
-    return ''
+        auth = json.loads((base / 'plugin-auth.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(auth, dict) and any(k == provider or k.startswith(provider + '#') for k in auth)
 
 
-def sync_magpie_models(provider: str, active_alias: str | None = None, *, config: dict | None = None) -> str:
-    """Align Magpie provider `provider` with the single model currently loaded on the GPU (or none).
+def refresh_magpie_plugin(provider: str = MAGPIE_PLUGIN_PROVIDER, *, home: Path | None = None) -> str:
+    """Ask Magpie to refresh the dynamic colab-yoga plugin cache without touching providers.json.
 
-    Pass `active_alias=''` to clear exposed models and stale per-model specs, a model alias to expose
-    only that model with its spec, or `None` to probe the live Tailscale endpoint. Wildcard `<provider>/*`
-    specs are left untouched.
+    Returns 'done', 'off' (plugin not installed/signed in or CLI absent), or 'failed'.
     """
-    if not provider or is_placeholder(provider):
-        print('magpie_provider is not set (.secrets.json or MAGPIE_PROVIDER): skipped --sync-magpie. '
-              'Set it to the id of the Magpie provider that points at this service.')
+    provider = (provider or '').strip() or MAGPIE_PLUGIN_PROVIDER
+    if not magpie_plugin_linked(provider, home=home):
         return 'off'
     launcher = _magpie_launcher()
     if launcher is None:
-        print('Magpie CLI not found on PATH; skipped --sync-magpie (it is an optional gateway, nothing else depends on it).')
         return 'off'
-    if active_alias is None:
-        cfg = config if config is not None else load_config([])[0]
-        active_alias = _probe_active_model_alias(cfg)
-        if active_alias is None:
-            print('tailnet_fqdn is not set; skipped --sync-magpie (cannot probe which model is loaded).')
-            return 'off'
-    active_alias = active_alias.strip()
-    spec_aliases = _magpie_spec_aliases(launcher, provider)
-    # Single-slot Colab G4 serves one model at a time on /v1/models; list=off prevents Magpie's
-    # periodic refresh from fighting explicit load/unload sync.
-    _run_magpie(launcher, 'provider', 'set', provider, 'list=off', capture_output=True, check=False)
-    if active_alias:
-        by_alias = {m['alias']: m for m in {**ARCHIVED_MODELS, **listed_models()}.values()}
-        _run_magpie(launcher, 'provider', 'models', provider, active_alias, check=True)
-        spec = by_alias.get(active_alias)
-        if spec is not None:
-            ms = model_magpie_spec(spec)
-            _run_magpie(
-                launcher, 'model', 'spec', f'{provider}/{active_alias}',
-                '--context', str(ms['context']),
-                '--output', str(ms['max_output']),
-                '--vision', 'on' if ms['vision'] else 'off',
-                '--reasoning', ms['reasoning'] if ms['reasoning'] else 'auto',
-                check=True,
-            )
-        stale = [a for a in spec_aliases if a != active_alias]
-    else:
-        _run_magpie(launcher, 'provider', 'models', provider, 'none', check=True)
-        stale = spec_aliases
-    for old in stale:
-        _run_magpie(launcher, 'model', 'spec', f'{provider}/{old}', '--reset', capture_output=True, check=False)
+    try:
+        _run_magpie(launcher, 'provider', 'refresh', provider, capture_output=True, check=True, timeout=45)
+    except (OSError, subprocess.SubprocessError):
+        return 'failed'
     return 'done'
 
 
@@ -3186,11 +3123,6 @@ def main():
             refused = bool(missing_required(sources)) and (_yoga_dir_created_on_demand()
                                                            or yoga_runners_path().parent.exists())
             export_yoga_runners(cfg)
-            if '--sync-magpie' in args:
-                sync_magpie_models((cfg.get('magpie_provider') or '').strip(), config=cfg)
-        elif '--sync-magpie' in args:
-            cfg = load_config([])[0]
-            sync_magpie_models((cfg.get('magpie_provider') or '').strip(), config=cfg)
     return 1 if refused else 0
 
 

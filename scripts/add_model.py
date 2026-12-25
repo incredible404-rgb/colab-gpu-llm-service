@@ -22,7 +22,6 @@ import contextlib
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -509,34 +508,6 @@ def change(path: Path, data: dict | list, before: dict | list) -> None:
         raise
 
 
-def tell_magpie(alias: str, spec: dict | None = None) -> str:
-    """Remove an unloaded model alias and its spec from Magpie if present.
-
-    Adding or restoring a model never injects it into Magpie: only the model currently loaded on the
-    cloud GPU is exposed there. Returns 'done', 'off' (unset, missing CLI, or absent), or 'failed'.
-    """
-    if spec is not None:
-        return 'off'
-    provider = (load_config([])[0].get('magpie_provider') or '').strip()
-    launcher = ck._magpie_launcher() if provider else None
-    if not launcher:
-        return 'off'
-    try:
-        exposed = alias in ck._magpie_exposed_aliases(launcher, provider)
-        has_spec = alias in ck._magpie_spec_aliases(launcher, provider)
-        if not exposed and not has_spec:
-            return 'off'
-        if exposed:
-            ck._run_magpie(launcher, 'provider', 'models', provider, '-' + alias,
-                           capture_output=True, check=True, timeout=45)
-        if has_spec:
-            ck._run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--reset',
-                           capture_output=True, check=True, timeout=45)
-    except (OSError, subprocess.SubprocessError):
-        return 'failed'
-    return 'done'
-
-
 # ─── Commands ────────────────────────────────────────────────────────────────
 
 def cmd_inspect(link: str) -> dict:
@@ -562,7 +533,7 @@ def cmd_add(link: str, choice_id: str = '') -> dict:
     before = ck.load_user_models()
     change(ck.USER_MODELS_FILE, {**fill_bases(before), spec['slug']: spec}, before)
     return {'slug': spec['slug'], 'name': spec['display']['name'], 'alias': spec['alias'], 'context': spec['context'],
-            'thinking': spec['template_family'] != 'generic', 'magpie': 'off'}
+            'thinking': spec['template_family'] != 'generic'}
 
 
 def cmd_remove(slug: str) -> dict:
@@ -574,7 +545,7 @@ def cmd_remove(slug: str) -> dict:
     else:
         removed = ck.load_removed_models()
         change(_removed_file(), [*removed, slug], removed)
-    return {**_named(slug, spec), 'magpie': tell_magpie(spec['alias'])}
+    return _named(slug, spec)
 
 
 def cmd_restore(slug: str) -> dict:
@@ -583,7 +554,7 @@ def cmd_restore(slug: str) -> dict:
         raise AddError('已移除的模型里没有它。')
     change(_removed_file(), [s for s in removed if s != slug], removed)
     spec = ck.MODELS[slug]
-    return {**_named(slug, spec), 'alias': spec['alias'], 'magpie': 'off'}
+    return {**_named(slug, spec), 'alias': spec['alias']}
 
 
 def cmd_list() -> dict:
