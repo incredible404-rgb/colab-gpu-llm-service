@@ -12,8 +12,9 @@ kernel; their last generated notebooks stay in notebooks/.
   per-model-card sampling, post-load release of GPU-only tmpfs copies into a larger prompt cache,
   in-runtime hot switch between the registered quants, 7-cell layout, and 45-min idle guard.
 - Auto-distribution: generates notebooks/private/<name>.ipynb (git-ignored; --sanitized writes the committed notebooks/<name>.ipynb), auto-resolves new Google Drive cloud_id from DriveFS SQLite DB
-  into .secrets.json, AST-validates all code cells, and syncs to Colab Web (--sync-colab) and Magpie (--sync-magpie,
-  additive). A private build carries real keys, so it is mirrored to a Drive folder only on request:
+  into .secrets.json, AST-validates all code cells, and syncs to Colab Web (--sync-colab). Magpie is kept in step
+  with the currently loaded model only (by Colab-yoga or colab_cli.py, or on explicit --sync-magpie, which probes the
+  live service and clears unloaded models). A private build carries real keys, so it is mirrored to a Drive folder only on request:
   `notebooks_dir` in .secrets.json, COLAB_NOTEBOOKS_DIR, or --mirror-drive (probe for a local My Drive).
 - Colab-yoga: unless --sanitized, also exports the headless cell-1 runners to %LOCALAPPDATA%/Colab-yoga/colab_kernel_runners.json
   (created on demand; COLAB_YOGA_DIR overrides that dir) and refreshes an older copy in %LOCALAPPDATA%/Programs/Colab-yoga
@@ -22,7 +23,7 @@ kernel; their last generated notebooks stay in notebooks/.
 
 Usage:
   python -X utf8 scripts/colab_kernel.py --all [--sync-colab] [--sync-magpie] [--mirror-drive]
-  python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]
+  python -X utf8 scripts/colab_kernel.py --runners-only
   python -X utf8 scripts/colab_kernel.py <slug> [--sanitized] [--output-dir DIR] [--sync-colab]
 """
 from __future__ import annotations
@@ -53,12 +54,11 @@ from webui_console import console_code
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CPP_TAG = 'b13665'  # the llama.cpp release every llama.cpp notebook and runner installs (includes --moe-cache-fit)
-STRATA_RELEASE = 'v0.2.40'
-STRATA_CONTROL_VER = '0.1.92'
+STRATA_RELEASE = 'v0.2.42'
+STRATA_CONTROL_VER = '0.1.94'
 STRATA_CONTROL_URL = f'https://github.com/Niko1221/Strata/releases/download/{STRATA_RELEASE}/strata-control-{STRATA_CONTROL_VER}-linux-x86_64.tar.gz'
-STRATA_ENGINE_RELEASE = 'v0.2.39'
-STRATA_ENGINE_VER = '0.1.91'
-STRATA_CGROUP_PATCH_ID = f'{STRATA_ENGINE_RELEASE}-cgroup-v1'
+STRATA_ENGINE_RELEASE = 'v0.2.42'
+STRATA_ENGINE_VER = '0.1.94'
 STRATA_ENGINE_CUDA13_URL = f'https://github.com/Niko1221/Strata/releases/download/{STRATA_ENGINE_RELEASE}/strata-engine-{STRATA_ENGINE_VER}-linux-x86_64-cuda-cuda13.tar.gz'
 STRATA_ENGINE_CUDA12_URL = f'https://github.com/Niko1221/Strata/releases/download/{STRATA_ENGINE_RELEASE}/strata-engine-{STRATA_ENGINE_VER}-linux-x86_64-cuda-cuda12.tar.gz'
 STRATA_DFLASH2_URL = 'https://github.com/Niko1221/Strata/releases/download/v0.2.16/qwen3.8-flash-next-dflash2.strata1.q4_0-selq4.pack'
@@ -242,7 +242,8 @@ MODELS: dict[str, dict] = {
         'ts_hostname': 'qwen-g4heretic2-q8-strata-colab',
         'context': 262_144,
         'min_vram_mib': 85000,
-        # 188 GB Q8_0 落本地盘；176 GiB 无 Swap 机上显式锁 --resident-budget-gib 56（补集放内存，热专家放 96G 显存）。
+        # 188 GB Q8_0 落本地盘；176 GiB 无 Swap 机上显式锁 --resident-budget-gib 56（补集放内存，热专家放 96G 显存），
+        # 并传 --ple-io anon 把 50.66 GiB PLE 读入匿名内存（Strata v0.2.42 / #11269 已原生修复 Colab cgroup2 挂载解析）。
         'ram_reserve_gib': 165,
         'ple_shard_name': _HERETIC2_Q8_NAME.format(3),
         'template_family': 'qwen38_fn',
@@ -253,7 +254,7 @@ MODELS: dict[str, dict] = {
         'reasoning_effort_default': 'xhigh',
         'effort_prompts': dict(_QWEN38_EFFORT_PROMPTS),
         'strata_drafter': 'dflash2',
-        'strata_args': ['--resident-budget-gib', '56', '--expert-cache', 'auto', '--prefill', '8192', '--kv', 'int8'],
+        'strata_args': ['--resident-budget-gib', '56', '--expert-cache', 'auto', '--prefill', '8192', '--kv', 'int8', '--ple-io', 'anon'],
         'strata_env': {'STRATA_ROUTE_TAIL_SKIP': '0'},
         'files': [
             {
@@ -1085,8 +1086,6 @@ def _finalize_setup_entry(
     engine_kind = spec.get('engine', 'llamacpp')
     if engine_kind == 'strata':
         engine_setup_code = f"""STRATA_TAG = {STRATA_TAG!r}
-STRATA_ENGINE_RELEASE = {STRATA_ENGINE_RELEASE!r}
-STRATA_CGROUP_PATCH_ID = {STRATA_CGROUP_PATCH_ID!r}
 STRATA_CONTROL_URL = {STRATA_CONTROL_URL!r}
 STRATA_ENGINE_CUDA13_URL = {STRATA_ENGINE_CUDA13_URL!r}
 STRATA_ENGINE_CUDA12_URL = {STRATA_ENGINE_CUDA12_URL!r}
@@ -1094,62 +1093,6 @@ STRATA_DFLASH2_URL = {STRATA_DFLASH2_URL!r}
 STRATA_DIST = Path('/content/strata-dist')
 STRATA_CFG = ROOT / 'strata-config.json'
 PACK_DIR = ROOT / 'pack'
-
-def _unescape_mountinfo(text):
-    out = []
-    i = 0
-    while i < len(text):
-        if (text[i] == '\\\\' and i + 3 < len(text)
-                and all('0' <= ch <= '7' for ch in text[i + 1:i + 4])):
-            out.append(chr(int(text[i + 1:i + 4], 8)))
-            i += 4
-        else:
-            out.append(text[i])
-            i += 1
-    return ''.join(out)
-
-def _has_colab_cgroup_escape(self_cgroup='/proc/self/cgroup', mountinfo='/proc/self/mountinfo', cgroup_root='/sys/fs/cgroup'):
-    cg_path = Path(self_cgroup)
-    mi_path = Path(mountinfo)
-    if not cg_path.is_file() or not mi_path.is_file():
-        return False
-    cg_rel = ''
-    for line in cg_path.read_text(encoding='utf-8', errors='ignore').splitlines():
-        if line.startswith('0::/'):
-            cg_rel = line[3:]
-            break
-    if not cg_rel:
-        return False
-    parts = [p for p in cg_rel.split('/') if p]
-    if '..' not in parts:
-        return False
-    def _clean_sub(sub):
-        segs = [s for s in sub.split('/') if s]
-        return not any(s in ('.', '..') for s in segs)
-    best = None
-    for line in mi_path.read_text(encoding='utf-8', errors='ignore').splitlines():
-        if ' - ' not in line:
-            continue
-        left, right = line.split(' - ', 1)
-        rf = right.split()
-        lf = left.split()
-        if not rf or rf[0] != 'cgroup2' or len(lf) < 5:
-            continue
-        mroot = _unescape_mountinfo(lf[3]).rstrip('/') or '/'
-        mpoint = _unescape_mountinfo(lf[4])
-        if mroot == '/':
-            continue
-        if cg_rel == mroot:
-            sub = ''
-        elif cg_rel.startswith(mroot + '/'):
-            sub = cg_rel[len(mroot) + 1:]
-        else:
-            continue
-        if not _clean_sub(sub) or not Path(mpoint).is_dir():
-            continue
-        if best is None or len(mroot) > best[0]:
-            best = (len(mroot), mpoint)
-    return best is not None
 
 def _strata_paths():
     srv_py = next((STRATA_DIST / 'control').rglob('serve/server.py'), None)
@@ -1171,126 +1114,6 @@ def _driver_ge(min_major, min_minor):
     parts = [int(x) for x in raw[0].strip().split('.')[:2] if x.isdigit()]
     return len(parts) >= 2 and (parts[0], parts[1]) >= (min_major, min_minor)
 
-def _strata_cgroup_patch_source(src):
-    old_inc = '#include "strata/core/conversation_memory.hpp"'
-    new_inc = '#include <algorithm>\\n#include "strata/core/conversation_memory.hpp"'
-    old_blk = (
-        '        auto path = (root / line.substr(4)).lexically_normal();\\n'
-        '        if (path.string().rfind(root.string(), 0) != 0) {{ m.why = "the process\\'s cgroup path leaves the cgroup mount"; return false; }}\\n'
-        '        // #5196: a process whose "0::" path is not in this mount (a container without a cgroup namespace of its own: its\\n'
-        '        // /proc/self/cgroup names the host\\'s path, while /sys/fs/cgroup is its own group) - the mount\\'s root is that group.\\n'
-        '        // On a real v2 host the root has no memory.max and imposes nothing, so MemAvailable alone applies then.\\n'
-        '        if (!std::filesystem::is_directory(path)) path = root;\\n'
-        '        v2 = true;\\n'
-        '        while (path.string().rfind(root.string(), 0) == 0) {{'
-    )
-    new_blk = (
-        '        auto _cg_unescape = [](const std::string& s) {{\\n'
-        '            std::string o;\\n'
-        '            for (size_t i = 0; i < s.size(); ++i) {{\\n'
-        '                if (s[i] == \\'\\\\\\\\\\' && i + 3 < s.size() && s[i+1] >= \\'0\\' && s[i+1] <= \\'7\\' && s[i+2] >= \\'0\\' && s[i+2] <= \\'7\\' && s[i+3] >= \\'0\\' && s[i+3] <= \\'7\\') {{\\n'
-        '                    o.push_back(static_cast<char>((s[i+1]-\\'0\\')*64 + (s[i+2]-\\'0\\')*8 + (s[i+3]-\\'0\\'))); i += 3;\\n'
-        '                }} else o.push_back(s[i]);\\n'
-        '            }}\\n'
-        '            return o;\\n'
-        '        }};\\n'
-        '        auto _cg_within = [](const std::filesystem::path& p, const std::filesystem::path& r) {{\\n'
-        '            std::string ps = p.generic_string(), rs = r.generic_string();\\n'
-        '            while (ps.size() > 1 && ps.back() == \\'/\\') ps.pop_back();\\n'
-        '            while (rs.size() > 1 && rs.back() == \\'/\\') rs.pop_back();\\n'
-        '            return ps == rs || (!rs.empty() && ps.size() > rs.size() && ps.compare(0, rs.size(), rs) == 0 && (rs == "/" || ps[rs.size()] == \\'/\\'));\\n'
-        '        }};\\n'
-        '        std::filesystem::path walk_root = root;\\n'
-        '        const std::string cg_rel = line.substr(3);\\n'
-        '        auto path = (root / line.substr(4)).lexically_normal();\\n'
-        '        if (!_cg_within(path, root)) {{\\n'
-        '            std::ifstream mountinfo(std::filesystem::path(self_cgroup).parent_path() / "mountinfo");\\n'
-        '            std::string mline; size_t best_len = 0; bool matched_mount = false;\\n'
-        '            while (std::getline(mountinfo, mline)) {{\\n'
-        '                const size_t sep = mline.find(" - ");\\n'
-        '                if (sep == std::string::npos) continue;\\n'
-        '                std::istringstream fsf(mline.substr(sep + 3)); std::string fstype;\\n'
-        '                if (!(fsf >> fstype) || fstype != "cgroup2") continue;\\n'
-        '                std::istringstream lf(mline.substr(0, sep));\\n'
-        '                std::string mid, pid, majmin, rmr, rmp;\\n'
-        '                if (!(lf >> mid >> pid >> majmin >> rmr >> rmp)) continue;\\n'
-        '                std::string mroot = _cg_unescape(rmr), mpoint = _cg_unescape(rmp);\\n'
-        '                while (mroot.size() > 1 && mroot.back() == \\'/\\') mroot.pop_back();\\n'
-        '                if (mroot.empty() || mroot == "/") continue;\\n'
-        '                std::string sub;\\n'
-        '                if (cg_rel == mroot) sub = "";\\n'
-        '                else if (cg_rel.size() > mroot.size() && cg_rel.compare(0, mroot.size(), mroot) == 0 && cg_rel[mroot.size()] == \\'/\\') sub = cg_rel.substr(mroot.size() + 1);\\n'
-        '                else continue;\\n'
-        '                bool clean = true; std::istringstream sp(sub);\\n'
-        '                for (std::string seg; std::getline(sp, seg, \\'/\\');) if (seg == "." || seg == "..") {{ clean = false; break; }}\\n'
-        '                if (!clean || mroot.size() <= best_len) continue;\\n'
-        '                std::error_code ec; const std::filesystem::path mp(mpoint);\\n'
-        '                if (!std::filesystem::is_directory(mp, ec)) continue;\\n'
-        '                best_len = mroot.size(); matched_mount = true; walk_root = mp;\\n'
-        '                path = sub.empty() ? mp : (mp / sub);\\n'
-        '            }}\\n'
-        '            if (!matched_mount) {{ m.why = "the process\\'s cgroup path leaves the cgroup mount"; return false; }}\\n'
-        '        }}\\n'
-        '        if (!std::filesystem::is_directory(path)) path = walk_root;\\n'
-        '        v2 = true;\\n'
-        '        while (_cg_within(path, walk_root)) {{'
-    )
-    if old_blk not in src:
-        raise RuntimeError('Strata expert_source.cpp cgroup patch anchor not found')
-    patched = src.replace(old_blk, new_blk, 1)
-    idx = patched.find('std::filesystem::path walk_root = root;')
-    end = patched.find('if (!v2 && !v1_path.empty())', idx)
-    seg = patched[idx:end].replace('if (path == root) break;', 'if (path == walk_root || path.parent_path() == path) break;')
-    patched = patched[:idx] + seg + patched[end:]
-    if old_inc in patched and '#include <algorithm>' not in patched:
-        patched = patched.replace(old_inc, new_inc, 1)
-    return patched
-
-def _ensure_strata_cgroup_patch():
-    if '--resident-budget-gib' not in (SPEC.get('strata_args') or []):
-        return
-    if not _has_colab_cgroup_escape():
-        return
-    stamp = STRATA_DIST / 'engine' / '.cgroup-patch'
-    sp = _strata_paths()
-    if sp is None:
-        return
-    if stamp.exists() and stamp.read_text(encoding='utf-8').strip() == STRATA_CGROUP_PATCH_ID:
-        return
-    build_root = Path('/tmp/strata-cgroup-build')
-    try:
-        raw_cap = subprocess.getoutput('nvidia-smi --query-gpu=compute_cap --format=csv,noheader').strip().splitlines()
-        sm = raw_cap[0].strip().replace('.', '') if raw_cap and raw_cap[0].strip().replace('.', '').isdigit() else '89'
-        if shutil.which('ninja') is None:
-            sh('apt-get update -qq && apt-get install -y -qq ninja-build')
-        shutil.rmtree(build_root, ignore_errors=True)
-        src_dir = build_root / 'src'
-        bld_dir = build_root / 'build'
-        print(f'[并行任务] 检测到 Colab cgroup2 挂载偏移，源码补丁编译 Strata (sm_{{sm}}) ...', flush=True)
-        sh(f'git clone --depth 1 --branch "{{STRATA_ENGINE_RELEASE}}" https://github.com/Niko1221/Strata.git "{{src_dir}}"')
-        exp_cpp = src_dir / 'engine' / 'src' / 'core' / 'expert_source.cpp'
-        exp_cpp.write_text(_strata_cgroup_patch_source(exp_cpp.read_text(encoding='utf-8')), encoding='utf-8')
-        cpus = os.cpu_count() or 4
-        jobs = max(1, min(cpus, max(4, cpus - 8)))
-        sh(f'cmake -G Ninja -S "{{src_dir / "engine"}}" -B "{{bld_dir}}" '
-           f'-DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF '
-           f'-DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON -DSTRATA_Q6K_EXPERTS=ON '
-           f'-DSTRATA_BUILD_HY4_FLASH=OFF -DCMAKE_CUDA_ARCHITECTURES={{sm}}-real && '
-           f'cmake --build "{{bld_dir}}" --target strata -j {{jobs}}')
-        built = bld_dir / 'strata'
-        if not built.is_file():
-            raise RuntimeError('Strata cgroup 补丁编译后缺少 strata 二进制')
-        tmp_dst = sp['exe'].with_suffix('.cgroup-tmp')
-        shutil.copy2(built, tmp_dst)
-        tmp_dst.chmod(0o755)
-        os.replace(tmp_dst, sp['exe'])
-        stamp.write_text(STRATA_CGROUP_PATCH_ID, encoding='utf-8')
-        print(f'[并行任务] Strata cgroup 补丁就绪 ({{STRATA_CGROUP_PATCH_ID}}, sm_{{sm}})', flush=True)
-    except Exception as exc:
-        print(f'[并行任务] ⚠️ Strata cgroup 补丁编译失败，保留官方二进制且不启用 --ple-io anon: {{exc}}', flush=True)
-    finally:
-        shutil.rmtree(build_root, ignore_errors=True)
-
 def prepare_strata():
     tag_stamp = STRATA_DIST / '.strata-tag'
     if (STRATA_DIST.exists() and tag_stamp.exists()
@@ -1299,22 +1122,21 @@ def prepare_strata():
         if SPEC.get('strata_drafter') == 'dflash2' and _strata_paths().get('dflash2') is None:
             (STRATA_DIST / 'drafters').mkdir(parents=True, exist_ok=True)
             sh(f'curl -fsSL "{{STRATA_DFLASH2_URL}}" -o "{{STRATA_DIST / "drafters" / Path(STRATA_DFLASH2_URL).name}}"')
-    else:
-        shutil.rmtree(STRATA_DIST, ignore_errors=True)
-        for sub in ('control', 'engine', 'drafters'):
-            (STRATA_DIST / sub).mkdir(parents=True, exist_ok=True)
-        use_cu13 = _driver_ge(580, 65)
-        eng_url = STRATA_ENGINE_CUDA13_URL if use_cu13 else STRATA_ENGINE_CUDA12_URL
-        print(f'[并行任务] 下载并解压 Strata {{STRATA_TAG}} ({{"CUDA 13" if use_cu13 else "CUDA 12.8"}}) ...', flush=True)
-        sh(f'curl -fsSL "{{STRATA_CONTROL_URL}}" | tar -xz -C "{{STRATA_DIST / "control"}}" && '
-           f'curl -fsSL "{{eng_url}}" | tar -xz -C "{{STRATA_DIST / "engine"}}"')
-        if SPEC.get('strata_drafter') == 'dflash2':
-            sh(f'curl -fsSL "{{STRATA_DFLASH2_URL}}" -o "{{STRATA_DIST / "drafters" / Path(STRATA_DFLASH2_URL).name}}"')
-        if _strata_paths() is None:
-            raise RuntimeError('Strata 预编译包解压后缺少控制端或引擎可执行文件')
-        tag_stamp.write_text(STRATA_TAG, encoding='utf-8')
-        print(f'[并行任务] Strata {{STRATA_TAG}} 就绪', flush=True)
-    _ensure_strata_cgroup_patch()
+        return
+    shutil.rmtree(STRATA_DIST, ignore_errors=True)
+    for sub in ('control', 'engine', 'drafters'):
+        (STRATA_DIST / sub).mkdir(parents=True, exist_ok=True)
+    use_cu13 = _driver_ge(580, 65)
+    eng_url = STRATA_ENGINE_CUDA13_URL if use_cu13 else STRATA_ENGINE_CUDA12_URL
+    print(f'[并行任务] 下载并解压 Strata {{STRATA_TAG}} ({{"CUDA 13" if use_cu13 else "CUDA 12.8"}}) ...', flush=True)
+    sh(f'curl -fsSL "{{STRATA_CONTROL_URL}}" | tar -xz -C "{{STRATA_DIST / "control"}}" && '
+       f'curl -fsSL "{{eng_url}}" | tar -xz -C "{{STRATA_DIST / "engine"}}"')
+    if SPEC.get('strata_drafter') == 'dflash2':
+        sh(f'curl -fsSL "{{STRATA_DFLASH2_URL}}" -o "{{STRATA_DIST / "drafters" / Path(STRATA_DFLASH2_URL).name}}"')
+    if _strata_paths() is None:
+        raise RuntimeError('Strata 预编译包解压后缺少控制端或引擎可执行文件')
+    tag_stamp.write_text(STRATA_TAG, encoding='utf-8')
+    print(f'[并行任务] Strata {{STRATA_TAG}} 就绪', flush=True)
 """
         bg_submit_code = "fut_engine = bg_executor.submit(prepare_strata)"
         boot_engine_code = f"""def _fp_args(args):
@@ -1365,14 +1187,6 @@ _strata_args = [
     '--max-context', str(TOTAL_CONTEXT_TOKENS),
     *list(SPEC.get('strata_args') or ['--expert-cache', 'auto', '--prefill', 'auto', '--kv', 'int8']),
 ]
-_cgroup_patch_stamp = STRATA_DIST / 'engine' / '.cgroup-patch'
-if (_has_colab_cgroup_escape()
-        and '--resident-budget-gib' in _strata_args
-        and '--ple-io' not in _strata_args
-        and _cgroup_patch_stamp.exists()
-        and _cgroup_patch_stamp.read_text(encoding='utf-8').strip() == STRATA_CGROUP_PATCH_ID):
-    # 仅在 Colab cgroup 补丁确认生效后把 PLE 放入匿名内存；未打补丁时绝不单独启用。
-    _strata_args += ['--ple-io', 'anon']
 _drafter_mode = SPEC.get('strata_drafter') or 'off'
 if _drafter_mode == 'dflash2' and _sp.get('dflash2') is not None:
     _df2_spec, _df2_conf = ('8', '0.55') if gpu_mib >= 48000 else ('6', '0.35')
@@ -3025,42 +2839,61 @@ def _run_magpie(launcher: tuple[str, ...], *args: str, **kw) -> subprocess.Compl
     return subprocess.run(argv, **kw)
 
 
-def sync_magpie_models(provider: str):
-    """Make the Magpie provider `provider` list every active model (archived and removed ones taken off and reset)."""
-    # `magpie provider models <id> <ids…>` 是整体替换：先读现有模型（model list + model specs）再取并集，
-    # 同时剔除并 reset 已移入 ARCHIVED_MODELS 或 removed_models 的归档/移除模型，确保 Magpie 不残留僵尸条目。
-    if not provider or is_placeholder(provider):
-        print('magpie_provider is not set (.secrets.json or MAGPIE_PROVIDER): skipped --sync-magpie. '
-              'Set it to the id of the Magpie provider that points at this service.')
-        return
+MAGPIE_PLUGIN_NAME = 'magpie-colab-yoga'
+MAGPIE_PLUGIN_PROVIDER = 'colab-yoga'
+
+
+def model_magpie_spec(spec: dict) -> dict:
+    """Canonical Magpie metadata exported into runners for the native magpie-colab-yoga plugin."""
+    ctx = int(spec.get('context') or CONTEXT_TOKENS)
+    return {
+        'context': ctx,
+        'max_output': int(min(65_536, ctx // 2)),
+        'vision': bool(any(f.get('role') == 'mmproj' for f in spec.get('files') or ())),
+        'reasoning': '' if spec.get('template_family') == 'generic' else (spec.get('magpie_reasoning') or 'low,medium,high,xhigh'),
+    }
+
+
+def magpie_plugin_linked(provider: str = MAGPIE_PLUGIN_PROVIDER, home: Path | None = None) -> bool:
+    """True when the native magpie-colab-yoga plugin is installed, enabled, and signed in."""
+    base = (home if home is not None else Path.home()) / '.config' / 'magpie'
+    try:
+        plugins = json.loads((base / 'plugins.json').read_text(encoding='utf-8')).get('plugins') or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    enabled = False
+    for entry in plugins:
+        if not isinstance(entry, dict) or entry.get('off'):
+            continue
+        spec = str(entry.get('spec') or '').replace('\\', '/').rstrip('/')
+        if spec == MAGPIE_PLUGIN_NAME or spec.endswith('/' + MAGPIE_PLUGIN_NAME):
+            enabled = True
+            break
+    if not enabled:
+        return False
+    try:
+        auth = json.loads((base / 'plugin-auth.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(auth, dict) and any(k == provider or k.startswith(provider + '#') for k in auth)
+
+
+def refresh_magpie_plugin(provider: str = MAGPIE_PLUGIN_PROVIDER, *, home: Path | None = None) -> str:
+    """Ask Magpie to refresh the dynamic colab-yoga plugin cache without touching providers.json.
+
+    Returns 'done', 'off' (plugin not installed/signed in or CLI absent), or 'failed'.
+    """
+    provider = (provider or '').strip() or MAGPIE_PLUGIN_PROVIDER
+    if not magpie_plugin_linked(provider, home=home):
+        return 'off'
     launcher = _magpie_launcher()
     if launcher is None:
-        print('Magpie CLI not found on PATH; skipped --sync-magpie (it is an optional gateway, nothing else depends on it).')
-        return
-    listed = _run_magpie(launcher, 'model', 'list', capture_output=True, text=True, encoding='utf-8', check=True).stdout
-    specs = _run_magpie(launcher, 'model', 'specs', capture_output=True, text=True, encoding='utf-8', check=True).stdout
-    existing = [tok.split('/', 1)[1] for tok in (listed + '\n' + specs).split()
-                if tok.startswith(provider + '/') and not tok.endswith('/*')]
-    removed = load_removed_models()
-    active_specs = listed_models()
-    by_alias = {m['alias']: m for m in active_specs.values()}
-    aliases = list(by_alias)
-    archived_aliases = ({m['alias'] for s, m in ARCHIVED_MODELS.items() if s not in MODELS}
-                        | {MODELS[s]['alias'] for s in removed if s in MODELS}) - set(aliases)
-    keep = [a for a in dict.fromkeys(existing + aliases) if a not in archived_aliases]
-    for arch in sorted(archived_aliases & set(existing)):
-        for sub in ('spec', 'efforts', 'wire', 'name'):
-            _run_magpie(launcher, 'model', sub, f'{provider}/{arch}', '--reset', capture_output=True, check=False)
-    # Single-slot Colab G4 serves one model at a time on /v1/models; list=off prevents Magpie's
-    # periodic refresh from setting aside the other active presets whenever a different model runs.
-    _run_magpie(launcher, 'provider', 'set', provider, 'list=off', capture_output=True, check=False)
-    _run_magpie(launcher, 'provider', 'models', provider, *keep, check=True)
-    for alias, spec in by_alias.items():
-        ctx = spec.get('context') or CONTEXT_TOKENS
-        vision = 'on' if any(f.get('role') == 'mmproj' for f in spec.get('files') or ()) else 'off'
-        reasoning = spec.get('magpie_reasoning') or 'low,medium,high,xhigh'
-        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(ctx), '--output', '65536',
-                    '--vision', vision, '--reasoning', reasoning, check=True)
+        return 'off'
+    try:
+        _run_magpie(launcher, 'provider', 'refresh', provider, capture_output=True, check=True, timeout=45)
+    except (OSError, subprocess.SubprocessError):
+        return 'failed'
+    return 'done'
 
 
 def probe_hf_repo(repo_id: str, rev: str = 'main') -> None:
@@ -3206,6 +3039,7 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
                 **({'base': spec['base']} if spec.get('base') else {}),
                 'root_dir': spec['root_dir'],
                 'min_vram_mib': spec['min_vram_mib'],
+                **model_magpie_spec(spec),
                 **({} if slug in MODELS else {'added': True}),
                 'files': [
                     {
@@ -3289,13 +3123,6 @@ def main():
             refused = bool(missing_required(sources)) and (_yoga_dir_created_on_demand()
                                                            or yoga_runners_path().parent.exists())
             export_yoga_runners(cfg)
-            provider = (cfg.get('magpie_provider') or '').strip()
-            if '--sync-magpie' in args:
-                sync_magpie_models(provider)
-            elif not refused and '--no-sync-magpie' not in args and provider and not is_placeholder(provider):
-                sync_magpie_models(provider)
-        elif '--sync-magpie' in args:
-            sync_magpie_models((load_config([])[0].get('magpie_provider') or '').strip())
     return 1 if refused else 0
 
 

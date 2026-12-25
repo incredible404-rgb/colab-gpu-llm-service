@@ -60,7 +60,8 @@ FIELDS = {
     'webui_system_prompt': ('WEBUI_SYSTEM_PROMPT', ''),
     # Local "Colab Notebooks" folder generated notebooks are mirrored to; empty = never mirror.
     'notebooks_dir': ('COLAB_NOTEBOOKS_DIR', ''),
-    # Id of the Magpie provider --sync-magpie keeps in step with MODELS; empty = --sync-magpie is skipped.
+    # Legacy optional setting (kept for backward compatibility in existing .secrets.json files).
+    # Magpie integration now uses the native dynamic magpie-colab-yoga plugin and never writes providers.json.
     'magpie_provider': ('MAGPIE_PROVIDER', ''),
 }
 

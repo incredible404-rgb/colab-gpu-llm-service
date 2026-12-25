@@ -329,13 +329,18 @@ class KernelPortabilityTests(unittest.TestCase):
 
 
 class MagpieLauncherTests(unittest.TestCase):
-    def test_missing_magpie_skips_with_a_message(self):
-        out = io.StringIO()
-        with mock.patch.object(ck, '_magpie_launcher', return_value=None), \
-                mock.patch.object(ck.subprocess, 'run', side_effect=AssertionError('no process may start')), \
-                contextlib.redirect_stdout(out):
-            ck.sync_magpie_models('gw')
-        self.assertIn('skipped', out.getvalue())
+    def test_missing_magpie_returns_off_without_starting_a_process(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            cfg_dir = home / '.config' / 'magpie'
+            cfg_dir.mkdir(parents=True)
+            (cfg_dir / 'plugins.json').write_text(
+                json.dumps({'plugins': [{'spec': '/app/plugins/magpie-colab-yoga'}]}), encoding='utf-8')
+            (cfg_dir / 'plugin-auth.json').write_text(
+                json.dumps({'colab-yoga': {'type': 'api', 'key': 'auto'}}), encoding='utf-8')
+            with mock.patch.object(ck, '_magpie_launcher', return_value=None), \
+                    mock.patch.object(ck.subprocess, 'run', side_effect=AssertionError('no process may start')):
+                self.assertEqual(ck.refresh_magpie_plugin(home=home), 'off')
 
     def test_launcher_prefers_a_real_executable_on_path(self):
         with mock.patch.object(ck.shutil, 'which', side_effect=lambda n: 'C:/tools/magpie.exe' if n == 'magpie' else None):
@@ -356,25 +361,33 @@ class MagpieLauncherTests(unittest.TestCase):
         for private in ('Program Files', '.local/bin/magpie', 'Colab\u521b\u4f5c'):
             self.assertNotIn(private, source)
 
-    def test_main_auto_syncs_magpie_when_configured_and_skips_when_disabled(self):
+    def test_main_exports_runners_without_mutating_magpie(self):
         real_cfg = {k: 'real-val' for k in sc.FIELDS}
-        real_cfg['magpie_provider'] = 'qwen-colab'
         real_sources = {k: '.secrets.json' for k in sc.FIELDS}
 
-        for argv, want_sync in (
-            (['colab_kernel.py', SLUG], True),
-            (['colab_kernel.py', SLUG, '--no-sync-magpie'], False),
-            (['colab_kernel.py', SLUG, '--sanitized'], False),
+        for argv in (
+            ['colab_kernel.py', SLUG],
+            ['colab_kernel.py', '--runners-only'],
+            ['colab_kernel.py', SLUG, '--sanitized'],
         ):
             with self.subTest(argv=argv):
-                synced = []
                 with mock.patch.object(sys, 'argv', argv), \
                         mock.patch.object(ck, 'generate_one'), \
                         mock.patch.object(ck, 'export_yoga_runners', return_value=True), \
                         mock.patch.object(ck, 'load_config', return_value=(real_cfg, False, Path('.'), real_sources)), \
-                        mock.patch.object(ck, 'sync_magpie_models', side_effect=synced.append):
+                        mock.patch.object(ck, '_run_magpie', side_effect=AssertionError('main must not mutate Magpie')):
                     self.assertEqual(ck.main(), 0)
-                self.assertEqual(synced, ['qwen-colab'] if want_sync else [])
+
+    def test_exported_runners_carry_magpie_spec_metadata(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / 'colab_kernel_runners.json'
+            self.assertTrue(ck.export_yoga_runners(CFG, out))
+            data = json.loads(out.read_text(encoding='utf-8'))
+        for slug, spec in ck.listed_models().items():
+            entry = data[slug]
+            want = ck.model_magpie_spec(spec)
+            for k, v in want.items():
+                self.assertEqual(entry[k], v, f'{slug}.{k}')
 
 
 class YogaRunnersHintTests(unittest.TestCase):

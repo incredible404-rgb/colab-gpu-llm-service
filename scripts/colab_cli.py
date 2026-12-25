@@ -815,6 +815,7 @@ def _cmd_launch(slug: str, gpu: str, idle_min: int, state: dict, skip_preflight:
                     info['ready_epoch'] = time.time()
                     print('[colab_cli] ready %s exec_start_to_health=%.0fs assign_to_health=%.0fs wall=%s' % (
                         health, info['exec_start_to_health'], info['assign_to_health'], time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
+                    _refresh_magpie_plugin()
                     return 0
             else:
                 last = 'HTTP %s' % response.status_code
@@ -841,6 +842,15 @@ def remote_check(config: dict, slug: str) -> bool:
             time.sleep(5)
     print('[colab_cli] Tailscale check failed: %s' % last, flush=True)
     return False
+
+
+def _refresh_magpie_plugin() -> None:
+    """Best-effort refresh of the native magpie-colab-yoga plugin cache (never writes providers.json)."""
+    try:
+        from colab_kernel import refresh_magpie_plugin
+        refresh_magpie_plugin()
+    except Exception as err:
+        print('[colab_cli] Magpie plugin refresh skipped: %s' % err, flush=True)
 
 
 def cmd_start(slug: str, gpu: str, idle_min: int, verify: bool, keep_on_fail: bool, skip_preflight: bool = False):
@@ -871,7 +881,9 @@ def cmd_start(slug: str, gpu: str, idle_min: int, verify: bool, keep_on_fail: bo
         after = usage()
         print('[colab_cli] start %s in %.0fs | balance %.2f CU | rate %.2f CU/h' % (
             'OK' if ok else 'FAILED', time.monotonic() - t0, after['balance'] or 0, after['rate'] or 0), flush=True)
-        if not ok:
+        if ok:
+            _refresh_magpie_plugin()
+        else:
             release('start failed')
         return 0 if ok else 1
     except BaseException as err:
@@ -1045,6 +1057,7 @@ def cmd_stop(names: list[str]):
                   'so run it only when none of them is wanted.' % (u['active'], ', '.join(named) or 'nothing'), flush=True)
     if u['active'] == 0:
         stop_local_mcp(account_idle=True)
+        _refresh_magpie_plugin()
     print('Active assignments: %d | Burn rate: %.2f CU/h | Balance: %.2f CU' % (u['active'], u['rate'] or 0, u['balance'] or 0))
     return 0 if u['active'] == 0 else 1
 

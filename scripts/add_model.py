@@ -22,7 +22,6 @@ import contextlib
 import json
 import os
 import re
-import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -509,30 +508,6 @@ def change(path: Path, data: dict | list, before: dict | list) -> None:
         raise
 
 
-def tell_magpie(alias: str, spec: dict | None = None) -> str:
-    """List the model (with its spec) on the Magpie provider the settings name, or take it off without one:
-    'done', 'off' (no provider named, or no magpie) or 'failed'."""
-    provider = (load_config([])[0].get('magpie_provider') or '').strip()
-    launcher = ck._magpie_launcher() if provider else None
-    if not launcher:
-        return 'off'
-    calls = [('provider', 'models', provider, ('+' if spec else '-') + alias)]
-    context = (spec or {}).get('context') or ck.CONTEXT_TOKENS
-    if not spec:
-        calls.append(('model', 'spec', f'{provider}/{alias}', '--reset'))
-    else:
-        levels = () if spec.get('template_family') == 'generic' else ('--reasoning', 'low,medium,high,xhigh')
-        vision = 'on' if any(f['role'] == 'mmproj' for f in spec['files']) else 'off'
-        calls.append(('model', 'spec', f'{provider}/{alias}', '--context', str(context),
-                      '--output', str(min(65_536, context // 2)), '--vision', vision, *levels))
-    try:
-        for call in calls:
-            ck._run_magpie(launcher, *call, capture_output=True, check=True, timeout=45)
-    except (OSError, subprocess.SubprocessError):
-        return 'failed'
-    return 'done'
-
-
 # ─── Commands ────────────────────────────────────────────────────────────────
 
 def cmd_inspect(link: str) -> dict:
@@ -558,7 +533,7 @@ def cmd_add(link: str, choice_id: str = '') -> dict:
     before = ck.load_user_models()
     change(ck.USER_MODELS_FILE, {**fill_bases(before), spec['slug']: spec}, before)
     return {'slug': spec['slug'], 'name': spec['display']['name'], 'alias': spec['alias'], 'context': spec['context'],
-            'thinking': spec['template_family'] != 'generic', 'magpie': tell_magpie(spec['alias'], spec)}
+            'thinking': spec['template_family'] != 'generic'}
 
 
 def cmd_remove(slug: str) -> dict:
@@ -570,7 +545,7 @@ def cmd_remove(slug: str) -> dict:
     else:
         removed = ck.load_removed_models()
         change(_removed_file(), [*removed, slug], removed)
-    return {**_named(slug, spec), 'magpie': tell_magpie(spec['alias'])}
+    return _named(slug, spec)
 
 
 def cmd_restore(slug: str) -> dict:
@@ -579,7 +554,7 @@ def cmd_restore(slug: str) -> dict:
         raise AddError('已移除的模型里没有它。')
     change(_removed_file(), [s for s in removed if s != slug], removed)
     spec = ck.MODELS[slug]
-    return {**_named(slug, spec), 'alias': spec['alias'], 'magpie': tell_magpie(spec['alias'], spec)}
+    return {**_named(slug, spec), 'alias': spec['alias']}
 
 
 def cmd_list() -> dict:

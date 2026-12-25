@@ -201,13 +201,10 @@ class NotebookTests(unittest.TestCase):
     def test_prepare_strata_requires_binaries_and_matching_tag(self):
         src = _cell(self.nbs['qwen38-huihui-v2-q5-strata'], 'persistent-setup')
         tree = ast.parse(src)
-        names = ('_unescape_mountinfo', '_has_colab_cgroup_escape', '_strata_paths',
-                 '_driver_ge', '_strata_cgroup_patch_source', '_ensure_strata_cgroup_patch', 'prepare_strata')
         funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
-                 if isinstance(node, ast.FunctionDef) and node.name in names}
+                 if isinstance(node, ast.FunctionDef) and node.name in ('_strata_paths', '_driver_ge', 'prepare_strata')}
         consts = '\n'.join(line for line in src.splitlines()
-                           if line.startswith(('STRATA_TAG = ', 'STRATA_ENGINE_RELEASE = ',
-                                               'STRATA_CGROUP_PATCH_ID = ', 'STRATA_CONTROL_URL = ',
+                           if line.startswith(('STRATA_TAG = ', 'STRATA_CONTROL_URL = ',
                                                'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
                                                'STRATA_DFLASH2_URL = ')))
         spec = _runtime_spec(src)
@@ -241,85 +238,22 @@ class NotebookTests(unittest.TestCase):
             ns['prepare_strata']()
             self.assertEqual(sh.call_count, 2)
 
-    def test_strata_colab_cgroup_escape_and_ple_io_gating(self):
+    def test_strata_v0242_uses_upstream_cgroup_fix_and_anon_ple(self):
+        self.assertEqual(ck.STRATA_RELEASE, 'v0.2.42')
+        self.assertEqual(ck.STRATA_CONTROL_VER, '0.1.94')
+        self.assertEqual(ck.STRATA_ENGINE_RELEASE, 'v0.2.42')
+        self.assertEqual(ck.STRATA_ENGINE_VER, '0.1.94')
+        q8_args = ck.MODELS['qwen38-heretic2-q8-strata']['strata_args']
+        self.assertIn('--resident-budget-gib', q8_args)
+        idx = q8_args.index('--ple-io')
+        self.assertEqual(q8_args[idx + 1], 'anon')
         src = _cell(self.nbs['qwen38-heretic2-q8-strata'], 'persistent-setup')
-        self.assertIn("if (_has_colab_cgroup_escape()", src)
-        self.assertIn("and '--resident-budget-gib' in _strata_args", src)
-        self.assertIn("and '--ple-io' not in _strata_args", src)
-        self.assertIn("_strata_args += ['--ple-io', 'anon']", src)
-        # Q4/Q5 Strata presets do not pass --resident-budget-gib so never trigger patch or --ple-io anon
-        self.assertNotIn('--resident-budget-gib', ck.MODELS['qwen38-huihui-v2-strata']['strata_args'])
-        self.assertNotIn('--resident-budget-gib', ck.MODELS['qwen38-huihui-v2-q5-strata']['strata_args'])
-        tree = ast.parse(src)
-        names = ('_unescape_mountinfo', '_has_colab_cgroup_escape', '_strata_cgroup_patch_source',
-                 '_strata_paths', '_ensure_strata_cgroup_patch', 'prepare_strata')
-        funcs = {node.name: ast.get_source_segment(src, node) for node in tree.body
-                 if isinstance(node, ast.FunctionDef) and node.name in names}
-        consts = '\n'.join(line for line in src.splitlines()
-                           if line.startswith(('STRATA_TAG = ', 'STRATA_ENGINE_RELEASE = ',
-                                               'STRATA_CGROUP_PATCH_ID = ', 'STRATA_CONTROL_URL = ',
-                                               'STRATA_ENGINE_CUDA13_URL = ', 'STRATA_ENGINE_CUDA12_URL = ',
-                                               'STRATA_DFLASH2_URL = ')))
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            cg_root = root / 'sys_cg'
-            colab_mp = root / 'colab dir' / 'jupyter-children'
-            cg_root.mkdir()
-            colab_mp.mkdir(parents=True)
-            cg_file = root / 'cgroup'
-            mi_file = root / 'mountinfo'
-            ns = {'Path': Path, 'os': mock.Mock(access=lambda p, m: Path(p).is_file()), 'shutil': shutil, 'sh': mock.Mock(),
-                  'subprocess': mock.Mock(), 'print': mock.Mock(),
-                  'STRATA_DIST': root / 'strata-dist', 'SPEC': _runtime_spec(src)}
-            exec(consts + '\n' + '\n'.join(funcs.values()), ns)
-            esc_mp = colab_mp.as_posix().replace(' ', '\\040')
-            cg_file.write_text('0::/../../jupyter-children\n', encoding='utf-8')
-            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
-            mi_file.write_text(
-                f'1069 1068 0:27 / {cg_root.as_posix()} ro - cgroup2 cgroup rw\n'
-                f'1080 1074 0:27 /../../jupyter-children {esc_mp} ro - cgroup2 cgroup2 rw\n',
-                encoding='utf-8',
-            )
-            self.assertTrue(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
-            cg_file.write_text('0::/../../jupyter-children2\n', encoding='utf-8')
-            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
-            cg_file.write_text('0::/box\n', encoding='utf-8')
-            self.assertFalse(ns['_has_colab_cgroup_escape'](str(cg_file), str(mi_file), str(cg_root)))
-            # Hot-switch: cached unpatched STRATA_DIST still invokes _ensure_strata_cgroup_patch()
-            sdist = root / 'strata-dist'
-            (sdist / 'control' / 'c' / 'serve').mkdir(parents=True)
-            (sdist / 'control' / 'c' / 'serve' / 'server.py').write_text('', encoding='utf-8')
-            (sdist / 'control' / 'c' / 'python' / 'bin').mkdir(parents=True)
-            (sdist / 'control' / 'c' / 'python' / 'bin' / 'python3').write_text('', encoding='utf-8')
-            (sdist / 'engine' / 'e').mkdir(parents=True)
-            (sdist / 'engine' / 'e' / 'strata').write_text('', encoding='utf-8')
-            (sdist / 'drafters').mkdir(parents=True)
-            (sdist / 'drafters' / 'd.pack').write_text('', encoding='utf-8')
-            (sdist / '.strata-tag').write_text(ck.STRATA_TAG, encoding='utf-8')
-            called = mock.Mock()
-            ns['_ensure_strata_cgroup_patch'] = called
-            ns['os'] = mock.Mock(access=lambda p, m: Path(p).is_file())
-            ns['prepare_strata']()
-            called.assert_called_once()
-            # Verify patch anchor applies cleanly to the upstream v0.2.39 snippet
-            sample = (
-                '#include "strata/core/conversation_memory.hpp"\n'
-                '        auto path = (root / line.substr(4)).lexically_normal();\n'
-                '        if (path.string().rfind(root.string(), 0) != 0) { m.why = "the process\'s cgroup path leaves the cgroup mount"; return false; }\n'
-                '        // #5196: a process whose "0::" path is not in this mount (a container without a cgroup namespace of its own: its\n'
-                '        // /proc/self/cgroup names the host\'s path, while /sys/fs/cgroup is its own group) - the mount\'s root is that group.\n'
-                '        // On a real v2 host the root has no memory.max and imposes nothing, so MemAvailable alone applies then.\n'
-                '        if (!std::filesystem::is_directory(path)) path = root;\n'
-                '        v2 = true;\n'
-                '        while (path.string().rfind(root.string(), 0) == 0) {\n'
-                '            if (path == root) break;\n'
-                '        }\n'
-                '    if (!v2 && !v1_path.empty()) {\n'
-            )
-            patched = ns['_strata_cgroup_patch_source'](sample)
-            self.assertIn('std::filesystem::path walk_root = root;', patched)
-            self.assertIn('if (path == walk_root || path.parent_path() == path) break;', patched)
-            self.assertNotIn('if (path == root) break;', patched)
+        self.assertNotIn('_ensure_strata_cgroup_patch', src)
+        self.assertNotIn('STRATA_CGROUP_PATCH_ID', src)
+        # Q4/Q5 Strata presets remain untouched
+        for slug in ('qwen38-huihui-v2-strata', 'qwen38-huihui-v2-q5-strata'):
+            self.assertNotIn('--resident-budget-gib', ck.MODELS[slug]['strata_args'])
+            self.assertNotIn('--ple-io', ck.MODELS[slug]['strata_args'])
 
     def test_mcp_private_urls_require_local_bridge(self):
         spec = ck.MODELS['qwen4-35b-a3b']
@@ -487,6 +421,7 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
 
         with mock.patch.object(ck, '_assert_prod_startup', wraps=ck._assert_prod_startup) as check_prod, \
+                mock.patch.object(ck, 'listed_models', return_value=dict(ck.MODELS)), \
                 tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
             with ck._build_cache_scope():
                 for other in ck.MODELS.values():
@@ -616,45 +551,30 @@ class NotebookTests(unittest.TestCase):
                     p2.stdout.close()
 
 
-class MagpieSyncTests(unittest.TestCase):
-    def test_sync_without_a_provider_is_skipped_before_any_magpie_call(self):
-        out = io.StringIO()
-        with mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)),                 mock.patch.object(ck.subprocess, 'run', side_effect=AssertionError('magpie must not run')),                 contextlib.redirect_stdout(out):
-            ck.sync_magpie_models('')
-        self.assertIn('magpie_provider is not set', out.getvalue())
+class MagpiePluginRefreshTests(unittest.TestCase):
+    def test_refresh_skips_when_plugin_not_installed_and_runs_only_refresh_when_linked(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            cfg_dir = home / '.config' / 'magpie'
+            cfg_dir.mkdir(parents=True)
+            with mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
+                    mock.patch.object(ck.subprocess, 'run', side_effect=AssertionError('magpie must not run')):
+                self.assertEqual(ck.refresh_magpie_plugin(home=home), 'off')
 
-    def test_sync_keeps_models_outside_registry_and_prunes_archived(self):
-        listed = '  gw/Old-Model  low/medium\n  gw/Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS  low\n  other/x\n'
-        specs = '  gw/*  context 500000\n  gw/Custom-External  context 500000\n'
-        calls = []
-
-        def fake_run(argv, **kw):
-            calls.append(argv[-1])
-            if argv[-1].endswith('model list'):
-                out = listed
-            elif argv[-1].endswith('model specs'):
-                out = specs
-            else:
-                out = ''
-            return subprocess.CompletedProcess(argv, 0, stdout=out)
-
-        with mock.patch.object(ck, '_magpie_launcher', return_value=('bash', '-lc')), \
-                mock.patch.object(ck.subprocess, 'run', side_effect=fake_run):
-            ck.sync_magpie_models('gw')
-        replace = next(c for c in calls if 'provider models gw' in c).split()
-        self.assertIn('Old-Model', replace)
-        self.assertIn('Custom-External', replace)
-        self.assertNotIn('Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS', replace)
-        self.assertNotIn('*', replace)
-        for spec in ck.MODELS.values():
-            self.assertIn(spec['alias'], replace)
-            told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
-            self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
-        self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
-                         dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
-                                        'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
-                                        'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
-        self.assertEqual(len(replace), len(set(replace)))
+            (cfg_dir / 'plugins.json').write_text(
+                json.dumps({'plugins': [{'spec': '/app/plugins/magpie-colab-yoga'}]}), encoding='utf-8')
+            (cfg_dir / 'plugin-auth.json').write_text(
+                json.dumps({'colab-yoga': {'type': 'api', 'key': 'auto'}}), encoding='utf-8')
+            calls = []
+            with mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
+                    mock.patch.object(ck, '_run_magpie',
+                                      side_effect=lambda l, *a, **kw: calls.append(a) or subprocess.CompletedProcess(a, 0)):
+                self.assertEqual(ck.refresh_magpie_plugin(home=home), 'done')
+            self.assertEqual(calls, [('provider', 'refresh', 'colab-yoga')])
+            self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
+                             dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
+                                            'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
+                                            'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
 
 
 class ModelProvenanceTests(unittest.TestCase):

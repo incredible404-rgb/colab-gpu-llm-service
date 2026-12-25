@@ -65,7 +65,7 @@ flowchart LR
 
 ## 投机解码与采样参数
 
-`llama.cpp b13665`（含 `--moe-cache-fit` 动态专家缓存）以 `--spec-type draft-mtp` 启用投机解码；超大 MoE 模型还可通过原生集成的 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` + `DFlash2`）将热专家常驻 96 GB 显存、其余专家放入 176 GiB DDR5 内存。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen3.8-Flash-Next Strata 与高位宽配置](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
+`llama.cpp b13665`（含 `--moe-cache-fit` 动态专家缓存）以 `--spec-type draft-mtp` 启用投机解码；超大 MoE 模型还可通过原生集成的 `Strata v0.2.42`（`control 0.1.94` + `engine 0.1.94` + `DFlash2`）将热专家常驻 96 GB 显存、其余专家放入 176 GiB DDR5 内存。Qwen4-35B-A3B 使用主 GGUF 内置的 BF16 MTP 头，外置草稿模型通过 `--model-draft` 加载。G4 Notebook 专为代码与长程 Agent 任务调优：单槽 262,144 token 上下文、严格采用模型卡推荐采样参数（不额外加惩罚项或 DRY）、16 GiB 提示词缓存（支持槽位持久化）以及 65,536 token 最大输出上限。具体吞吐可按自己的提示词实测：先发一次冷请求、再连发两次热请求，从服务端日志读取 `predicted_per_second` 与草稿接受率。[Qwen3.8-Flash-Next Strata 与高位宽配置](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B 配置与权重](references/qwen4-35b-a3b-g4.md)
 
 ## Tailscale Service 私网固定入口
 
@@ -197,7 +197,7 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 | `*_drive_id`（每个现役模型一项） | 可选。该模型 Notebook 在你 Google Drive 里的文件 ID，仅 `--sync-colab` 需要；`colab_kernel.py` 生成时会从本机 Drive 客户端数据库自动解析并回填。Qwen4 的键名为 `qwen4_35b_drive_id`，也可使用环境变量 `QWEN4_35B_DRIVE_ID` |
 | `webui_system_prompt` | 可选。写进 WebUI 配置的默认系统提示，默认为空（不设）。写成 `file:<路径>` 则从该文件读取（支持 `~`），长提示不必塞进 JSON |
 | `notebooks_dir` | 可选。生成私有 Notebook 后额外镜像到的 Drive “Colab Notebooks”目录，默认不镜像 |
-| `magpie_provider` | 可选。`--sync-magpie` 要同步的 Magpie provider 的 id；未设时 `--sync-magpie` 跳过并提示 |
+| `magpie_provider` | 可选（旧配置兼容保留）。推荐直接安装 [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) 自带的原生动态插件 `plugins/magpie-colab-yoga`，由 Magpie 自己探测当前已加载模型（未加载时为 0 个），不再改写 `providers.json` |
 | `browsermcp_bridge` | 可选。BrowserMCP 桥脚本路径，后备轨道的第一档驱动；不设则直接用 Playwriter / playwright-cli |
 
 示例文件里的 `<YOUR_...>` 是占位符，不是可用值；可选字段（`service_name` 及之后）不在示例文件里，需要时手动加键，写成 `""` 等同于没填。每个字段也可通过环境变量传入：`LLAMA_API_KEY`、`TS_CLIENT_ID`、`TS_CLIENT_SECRET`、`TAILNET_FQDN`、`LOCAL_TAILSCALE_IP`，以及 `G4HUIHUI_DRIVE_ID`、`GEMMA31B_DRIVE_ID`、`RVN27B_DRIVE_ID`、`GLM53_DRIVE_ID`、`WEBUI_SYSTEM_PROMPT`、`COLAB_NOTEBOOKS_DIR`、`MAGPIE_PROVIDER`、`COLAB_BROWSERMCP_BRIDGE`。读取优先级依次为：`.secrets.json` -> 环境变量 -> 占位符（可选项则为空）。其他可调环境变量：
@@ -224,7 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # 可选
 
 python -X utf8 scripts/colab_kernel.py --list             # 现役与归档模型
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # 新模型 HF 预检
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # 只导出 Colab-yoga runners（不写 Notebook）
+python -X utf8 scripts/colab_kernel.py --runners-only              # 只导出 Colab-yoga runners（不写 Notebook）
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # 生成全部现役 Notebook 并导出 Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # 后备轨道：云端账本 + 当前分配
 python -X utf8 scripts/colab_meter.py stop --all          # 后备轨道：强杀并打印双轨账单

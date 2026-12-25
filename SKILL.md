@@ -35,10 +35,10 @@ python -X utf8 scripts/colab_cli.py stop --all                                  
 # 模型管理（首选链接免改代码；进仓库四步法与归档见 references/model-lifecycle.md）
 python -X utf8 scripts/colab_kernel.py --list                                       # 现役 MODELS 与归档 ARCHIVED_MODELS
 python -X utf8 scripts/add_model.py inspect <HF链接>                                 # 预检量化版本是否放得进 G4
-python -X utf8 scripts/add_model.py add <HF链接> [--choice <id>]                     # 登记 user_models.json、导 runners 并同步 Magpie
+python -X utf8 scripts/add_model.py add <HF链接> [--choice <id>]                     # 登记 user_models.json 并导出 runners（含规格元数据）
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]                      # HF Range 预检：rev、sha256、PLE 表、聊天模板
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]            # 只刷新 Colab-yoga runners（并按需同步 Magpie），不写 notebook
-python -X utf8 scripts/colab_kernel.py --all [--no-sync-magpie]                     # 生成全量 notebook、导 runners、同步 Magpie（会话在跑时别重跑）
+python -X utf8 scripts/colab_kernel.py --runners-only                               # 只刷新 Colab-yoga runners（含规格元数据），不写 notebook
+python -X utf8 scripts/colab_kernel.py --all                                        # 生成全量 notebook 并导出 runners（Magpie 由原生插件动态发现）
 python -X utf8 scripts/colab_kernel.py <slug> --sanitized --output-dir dist/        # 生成可公开脱敏副本
 
 # Colab-yoga 协同 & 兜底轨道 & 测试
@@ -57,7 +57,7 @@ cd scripts && python -X utf8 -m unittest discover -p "test_*.py"                
 
 ## 3. 模型索引与参考分流
 
-内核支持 `llama.cpp b13665`（CUDA 12.8，`--moe-cache-fit`）与 `Strata v0.2.40`（`control 0.1.92` + `engine 0.1.91` + `DFlash2`）及 Tailscale 1.106.3，进程组记于 `/content/.llm_8081.pgid`。
+内核支持 `llama.cpp b13665`（CUDA 12.8，`--moe-cache-fit`）与 `Strata v0.2.42`（`control 0.1.94` + `engine 0.1.94` + `DFlash2`）及 Tailscale 1.106.3，进程组记于 `/content/.llm_8081.pgid`。
 
 | 现役 `slug` | 服务端 `alias` | 参考文档 |
 |---|---|---|

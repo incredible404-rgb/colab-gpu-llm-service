@@ -546,9 +546,11 @@ class CliStopOrderingTests(unittest.TestCase):
              mock.patch.object(colab_cli, 'colab', side_effect=fake_colab), \
              mock.patch.object(colab_cli, 'usage', return_value={'balance': 5.0, 'rate': 0.0, 'active': 0}), \
              mock.patch.object(colab_cli, 'stop_local_mcp') as stop_mcp, \
+             mock.patch.object(colab_cli, '_refresh_magpie_plugin') as refresh_mp, \
              contextlib.redirect_stdout(out):
             rc = colab_cli.cmd_stop(names)
             stop_mcp.assert_called_once_with(account_idle=True)
+            refresh_mp.assert_called_once()
         return rc, log, out.getvalue()
 
     def test_stop_all_overlaps_probes_and_kills_every_daemon_before_any_colab_stop(self):

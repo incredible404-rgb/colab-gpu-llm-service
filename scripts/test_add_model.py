@@ -4,6 +4,7 @@ import io
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,8 +91,7 @@ class AddModelCase(unittest.TestCase):
         env = {**{k: v for k, v in os.environ.items() if k != 'HF_TOKEN'}, 'COLAB_YOGA_DIR': str(self.runners.parent)}
         for patch in (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(ck, 'USER_MODELS_FILE', self.registry),
                       mock.patch.object(am, 'load_config', return_value=(dict(CFG), False, self.dir, {})),
-                      mock.patch.object(am, 'supported_architectures', return_value={'llama', 'qwen4exp', 'gemma4', 'nomic-bert'}),
-                      mock.patch.object(ck, '_magpie_launcher', return_value=None)):
+                      mock.patch.object(am, 'supported_architectures', return_value={'llama', 'qwen4exp', 'gemma4', 'nomic-bert'})):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -252,7 +252,8 @@ class AddTests(AddModelCase):
     def test_add_lists_it_for_colab_yoga_and_remove_takes_it_out(self):
         self.hub(self.FILES)
         code, out = self.run_cli('add', 'org/M-GGUF')
-        self.assertEqual((code, out['slug'], out['name'], out['magpie']), (0, 'm-8b-instruct-q8-0', 'M-8B-Instruct (Q8_0)', 'off'))
+        self.assertEqual((code, out['slug'], out['name']), (0, 'm-8b-instruct-q8-0', 'M-8B-Instruct (Q8_0)'))
+        self.assertNotIn('magpie', out)
         runners = json.loads(self.runners.read_text(encoding='utf-8'))
         self.assertEqual(list(runners), [*ck.MODELS, out['slug']])
         mine = runners[out['slug']]
@@ -336,17 +337,13 @@ class AddTests(AddModelCase):
         self.assertTrue(self.run_cli('add', 'org/M-GGUF', '--choice', 'M-8B-Instruct-Q4_K_M')[1]['ok'])
         self.assertEqual(ck.load_user_models()[slug]['base'], 'Lab/M-8B')
 
-    def test_every_one_of_the_projects_own_comes_back_to_magpie(self):
-        ran = []
+    def test_remove_and_restore_never_invoke_magpie_cli(self):
         with mock.patch.object(am, 'load_config', return_value=({**CFG, 'magpie_provider': 'colab'}, False, self.dir, {})), \
-                mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
                 mock.patch.object(ck, 'export_yoga_runners', return_value=True), \
-                mock.patch.object(ck, '_run_magpie', side_effect=lambda launcher, *a, **kw: ran.append(a)):
-            for slug, spec in ck.MODELS.items():
-                self.assertEqual(self.run_cli('remove', slug)[1]['magpie'], 'done')
-                self.assertEqual(self.run_cli('restore', slug)[1]['magpie'], 'done')
-                self.assertEqual(ran[-2], ('provider', 'models', 'colab', '+' + spec['alias']))
-                self.assertIn('--reasoning', ran[-1])
+                mock.patch.object(ck, '_run_magpie', side_effect=AssertionError('must not mutate Magpie')):
+            for slug in ck.MODELS:
+                self.assertTrue(self.run_cli('remove', slug)[1]['ok'])
+                self.assertTrue(self.run_cli('restore', slug)[1]['ok'])
 
     def test_the_same_file_name_from_someone_else_is_another_model(self):
         self.hub(self.FILES)
@@ -426,19 +423,6 @@ class AddTests(AddModelCase):
         with mock.patch.object(ck, 'export_yoga_runners', return_value=False):
             self.assertFalse(self.run_cli('add', 'org/M-GGUF')[1]['ok'])
         self.assertEqual(ck.load_user_models(), {})
-
-    def test_magpie_gets_only_this_model(self):
-        self.hub(self.FILES)
-        ran = []
-        with mock.patch.object(am, 'load_config', return_value=({**CFG, 'magpie_provider': 'colab'}, False, self.dir, {})), \
-                mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
-                mock.patch.object(ck, '_run_magpie', side_effect=lambda launcher, *a, **kw: ran.append(a)):
-            slug = self.run_cli('add', 'org/M-GGUF')[1]['slug']
-            self.assertEqual(self.run_cli('remove', slug)[1]['magpie'], 'done')
-        self.assertEqual([c for c in ran if c[0] == 'provider'], [('provider', 'models', 'colab', '+M-8B-Instruct-Q8_0'),
-                                                                  ('provider', 'models', 'colab', '-M-8B-Instruct-Q8_0')])
-        self.assertEqual(ran[-1], ('model', 'spec', 'colab/M-8B-Instruct-Q8_0', '--reset'))
-        self.assertNotIn('--reasoning', next(c for c in ran if c[0] == 'model'), 'nothing is claimed about an unknown template')
 
     def test_a_registry_that_cannot_be_read_is_named(self):
         self.registry.write_text('{', encoding='utf-8')

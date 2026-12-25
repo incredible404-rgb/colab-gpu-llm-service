@@ -65,7 +65,7 @@ flowchart LR
 
 ## Speculative decoding and sampling
 
-`llama.cpp b13665` (with `--moe-cache-fit` dynamic expert caching) enables speculative decoding with `--spec-type draft-mtp`; massive MoE models can also run on the built-in `Strata v0.2.40` (`control 0.1.92` + `engine 0.1.91` + `DFlash2`) backend, keeping hot experts in 96 GB VRAM and the rest in 176 GiB DDR5 RAM. Qwen4-35B-A3B uses the BF16 MTP head embedded in the main GGUF, while external draft models load with `--model-draft`. The G4 notebook is tuned for code and long-horizon agent work: single 262,144-token slot, each model card's recommended sampling (no extra penalties or DRY), a 16 GiB prompt cache with slot persistence, and a 65,536-token output limit. To measure performance with your own prompts, run one cold request and two consecutive ones, then read `predicted_per_second` and the draft acceptance rate from the server log. [Qwen3.8-Flash-Next Strata & high-bit configs](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B configuration and weights](references/qwen4-35b-a3b-g4.md)
+`llama.cpp b13665` (with `--moe-cache-fit` dynamic expert caching) enables speculative decoding with `--spec-type draft-mtp`; massive MoE models can also run on the built-in `Strata v0.2.42` (`control 0.1.94` + `engine 0.1.94` + `DFlash2`) backend, keeping hot experts in 96 GB VRAM and the rest in 176 GiB DDR5 RAM. Qwen4-35B-A3B uses the BF16 MTP head embedded in the main GGUF, while external draft models load with `--model-draft`. The G4 notebook is tuned for code and long-horizon agent work: single 262,144-token slot, each model card's recommended sampling (no extra penalties or DRY), a 16 GiB prompt cache with slot persistence, and a 65,536-token output limit. To measure performance with your own prompts, run one cold request and two consecutive ones, then read `predicted_per_second` and the draft acceptance rate from the server log. [Qwen3.8-Flash-Next Strata & high-bit configs](references/qwen38-flash-next-strata-g4.md) · [Qwen4-35B-A3B configuration and weights](references/qwen4-35b-a3b-g4.md)
 
 ## Private access with Tailscale Service
 
@@ -197,7 +197,7 @@ The first four are required by `start`; a missing one (or one that is still a `<
 | `*_drive_id` (one per active model) | Optional. Drive file ID of that model's notebook, needed only for `--sync-colab`; `colab_kernel.py` resolves and writes it back from the local Drive client database when generating. For Qwen4, use `qwen4_35b_drive_id` or `QWEN4_35B_DRIVE_ID` |
 | `webui_system_prompt` | Optional. Default system prompt written into the WebUI config; empty (none) by default. `file:<path>` reads it from that file (`~` expanded), so a long prompt need not sit in JSON |
 | `notebooks_dir` | Optional. Drive "Colab Notebooks" folder that private notebooks are additionally mirrored into; no mirroring by default |
-| `magpie_provider` | Optional. Id of the Magpie provider that `--sync-magpie` keeps in step with the active models; `--sync-magpie` is skipped with a hint when unset |
+| `magpie_provider` | Optional (kept for backward compatibility). Use the native dynamic plugin `plugins/magpie-colab-yoga` shipped with [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) so Magpie discovers the single live loaded model itself (0 when idle/offline) without writing `providers.json` |
 | `browsermcp_bridge` | Optional. Path of a BrowserMCP bridge script, the first browser-driver tier of the fallback track; unset means Playwriter / playwright-cli directly |
 
 The `<YOUR_...>` values in the example file are placeholders, not usable values; the optional keys (`service_name` and after) are not in the example file, add them when needed; an optional key written as `""` counts as unset. Each field can also come from an environment variable: `LLAMA_API_KEY`, `TS_CLIENT_ID`, `TS_CLIENT_SECRET`, `TAILNET_FQDN`, `LOCAL_TAILSCALE_IP`, plus `G4HUIHUI_DRIVE_ID`, `GEMMA31B_DRIVE_ID`, `RVN27B_DRIVE_ID`, `GLM53_DRIVE_ID`, `WEBUI_SYSTEM_PROMPT`, `COLAB_NOTEBOOKS_DIR`, `MAGPIE_PROVIDER`, `COLAB_BROWSERMCP_BRIDGE`. Resolution order is `.secrets.json`, then environment, then a placeholder (empty for optional settings). Other tunables:
@@ -224,7 +224,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # option
 
 python -X utf8 scripts/colab_kernel.py --list             # active and archived models
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # HF pre-flight for a new model
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # export Colab-yoga runners only (no notebooks)
+python -X utf8 scripts/colab_kernel.py --runners-only              # export Colab-yoga runners only (no notebooks)
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # generate every active notebook and export the Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # fallback track: cloud ledger + current assignments
 python -X utf8 scripts/colab_meter.py stop --all          # fallback track: kill and print the two-track bill
