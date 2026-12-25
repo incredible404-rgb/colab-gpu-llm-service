@@ -4,6 +4,7 @@ import io
 import json
 import os
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -336,17 +337,26 @@ class AddTests(AddModelCase):
         self.assertTrue(self.run_cli('add', 'org/M-GGUF', '--choice', 'M-8B-Instruct-Q4_K_M')[1]['ok'])
         self.assertEqual(ck.load_user_models()[slug]['base'], 'Lab/M-8B')
 
-    def test_every_one_of_the_projects_own_comes_back_to_magpie(self):
+    def test_remove_cleans_magpie_only_when_present_and_restore_waits_for_load(self):
         ran = []
+
+        def fake_run(launcher, *a, **kw):
+            ran.append(a)
+            if a[:2] == ('provider', 'colab'):
+                return subprocess.CompletedProcess(a, 0, stdout='')
+            if a[:2] == ('model', 'specs'):
+                return subprocess.CompletedProcess(a, 0, stdout='')
+            return subprocess.CompletedProcess(a, 0, stdout='')
+
         with mock.patch.object(am, 'load_config', return_value=({**CFG, 'magpie_provider': 'colab'}, False, self.dir, {})), \
                 mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
                 mock.patch.object(ck, 'export_yoga_runners', return_value=True), \
-                mock.patch.object(ck, '_run_magpie', side_effect=lambda launcher, *a, **kw: ran.append(a)):
-            for slug, spec in ck.MODELS.items():
-                self.assertEqual(self.run_cli('remove', slug)[1]['magpie'], 'done')
-                self.assertEqual(self.run_cli('restore', slug)[1]['magpie'], 'done')
-                self.assertEqual(ran[-2], ('provider', 'models', 'colab', '+' + spec['alias']))
-                self.assertIn('--reasoning', ran[-1])
+                mock.patch.object(ck, '_run_magpie', side_effect=fake_run):
+            for slug in ck.MODELS:
+                self.assertEqual(self.run_cli('remove', slug)[1]['magpie'], 'off')
+                self.assertEqual(self.run_cli('restore', slug)[1]['magpie'], 'off')
+        self.assertFalse(any(c[:2] == ('provider', 'models') for c in ran))
+        self.assertFalse(any(c[:2] == ('model', 'spec') for c in ran))
 
     def test_the_same_file_name_from_someone_else_is_another_model(self):
         self.hub(self.FILES)
@@ -427,18 +437,28 @@ class AddTests(AddModelCase):
             self.assertFalse(self.run_cli('add', 'org/M-GGUF')[1]['ok'])
         self.assertEqual(ck.load_user_models(), {})
 
-    def test_magpie_gets_only_this_model(self):
+    def test_magpie_only_removes_a_model_when_already_exposed_or_specced(self):
         self.hub(self.FILES)
+        alias = 'M-8B-Instruct-Q8_0'
         ran = []
+
+        def fake_run(launcher, *a, **kw):
+            ran.append(a)
+            if a == ('provider', 'colab'):
+                return subprocess.CompletedProcess(a, 0, stdout=f'  colab/{alias}\n')
+            if a == ('model', 'specs'):
+                return subprocess.CompletedProcess(a, 0, stdout=f'  colab/{alias}  context 262144\n')
+            return subprocess.CompletedProcess(a, 0, stdout='')
+
         with mock.patch.object(am, 'load_config', return_value=({**CFG, 'magpie_provider': 'colab'}, False, self.dir, {})), \
                 mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
-                mock.patch.object(ck, '_run_magpie', side_effect=lambda launcher, *a, **kw: ran.append(a)):
-            slug = self.run_cli('add', 'org/M-GGUF')[1]['slug']
-            self.assertEqual(self.run_cli('remove', slug)[1]['magpie'], 'done')
-        self.assertEqual([c for c in ran if c[0] == 'provider'], [('provider', 'models', 'colab', '+M-8B-Instruct-Q8_0'),
-                                                                  ('provider', 'models', 'colab', '-M-8B-Instruct-Q8_0')])
-        self.assertEqual(ran[-1], ('model', 'spec', 'colab/M-8B-Instruct-Q8_0', '--reset'))
-        self.assertNotIn('--reasoning', next(c for c in ran if c[0] == 'model'), 'nothing is claimed about an unknown template')
+                mock.patch.object(ck, '_run_magpie', side_effect=fake_run):
+            added = self.run_cli('add', 'org/M-GGUF')[1]
+            self.assertEqual(added['magpie'], 'off')
+            self.assertEqual(ran, [], 'adding an unloaded model must not touch Magpie')
+            self.assertEqual(self.run_cli('remove', added['slug'])[1]['magpie'], 'done')
+        self.assertIn(('provider', 'models', 'colab', '-' + alias), ran)
+        self.assertIn(('model', 'spec', f'colab/{alias}', '--reset'), ran)
 
     def test_a_registry_that_cannot_be_read_is_named(self):
         self.registry.write_text('{', encoding='utf-8')

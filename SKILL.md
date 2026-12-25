@@ -35,10 +35,10 @@ python -X utf8 scripts/colab_cli.py stop --all                                  
 # 模型管理（首选链接免改代码；进仓库四步法与归档见 references/model-lifecycle.md）
 python -X utf8 scripts/colab_kernel.py --list                                       # 现役 MODELS 与归档 ARCHIVED_MODELS
 python -X utf8 scripts/add_model.py inspect <HF链接>                                 # 预检量化版本是否放得进 G4
-python -X utf8 scripts/add_model.py add <HF链接> [--choice <id>]                     # 登记 user_models.json、导 runners 并同步 Magpie
+python -X utf8 scripts/add_model.py add <HF链接> [--choice <id>]                     # 登记 user_models.json 并导 runners（不预先注入未加载模型到 Magpie）
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]                      # HF Range 预检：rev、sha256、PLE 表、聊天模板
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]            # 只刷新 Colab-yoga runners（并按需同步 Magpie），不写 notebook
-python -X utf8 scripts/colab_kernel.py --all [--no-sync-magpie]                     # 生成全量 notebook、导 runners、同步 Magpie（会话在跑时别重跑）
+python -X utf8 scripts/colab_kernel.py --runners-only                               # 只刷新 Colab-yoga runners（含规格元数据），不写 notebook
+python -X utf8 scripts/colab_kernel.py --all [--sync-magpie]                        # 生成全量 notebook 并导 runners（--sync-magpie 按当前在跑模型同步）
 python -X utf8 scripts/colab_kernel.py <slug> --sanitized --output-dir dist/        # 生成可公开脱敏副本
 
 # Colab-yoga 协同 & 兜底轨道 & 测试
