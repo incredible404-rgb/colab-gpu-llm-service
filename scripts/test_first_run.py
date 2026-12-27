@@ -409,6 +409,134 @@ class YogaRunnersHintTests(unittest.TestCase):
 
 
 class SyncTierTests(unittest.TestCase):
+    def test_configured_bridge_is_exclusive_on_missing_executable_or_ambiguous_result(self):
+        import colab_sync
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'bridge.mjs'
+            count = Path(tmp) / 'calls.txt'
+            with mock.patch.object(colab_sync, 'BMCP_BRIDGE', path), mock.patch.object(colab_sync, '_backend', None), \
+                    mock.patch.object(colab_sync, '_pw_eval', side_effect=AssertionError('unexpected fallback')):
+                with self.assertRaises(colab_sync._BackendUnavailable):
+                    colab_sync._eval_any("() => 42")
+                path.write_text("import fs from 'node:fs'; fs.appendFileSync(" + json.dumps(str(count)) + ", 'x'); console.log('invalid');", encoding='utf-8')
+                with self.assertRaises(colab_sync._BackendUnavailable):
+                    colab_sync._eval_any("() => 42")
+                self.assertEqual(count.read_text(), 'x')
+                path.write_text(
+                    "import fs from 'node:fs'; const script=fs.readFileSync(0, 'utf8');"
+                    "if(!process.argv.includes('--stdin') || script.length<40000) process.exit(3);"
+                    "console.log(JSON.stringify({ok:true,value:{result:'read once'}}));", encoding='utf-8')
+                self.assertEqual(colab_sync._eval_any("() => '" + "x"*40000 + "'"), 'read once')
+
+    def test_unconfigured_extension_failure_is_explicit(self):
+        import colab_sync
+        with mock.patch.object(colab_sync, 'BMCP_BRIDGE', None), \
+                mock.patch.object(colab_sync, '_pw_eval', side_effect=colab_sync._BackendUnavailable('offline')), \
+                contextlib.redirect_stderr(io.StringIO()) as notice:
+            self.assertEqual(colab_sync._tiered("() => 1", {}), (False, None))
+            with mock.patch.object(colab_sync,'_backend','bridge'):
+                self.assertEqual(colab_sync._tiered("() => 1", {}), (False, None))
+        self.assertEqual(notice.getvalue().count("offline"),1)
+
+    def test_notebook_session_is_released_even_after_failed_evaluation(self):
+        import colab_sync
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = Path(tmp) / "bridge.mjs"
+            log = Path(tmp) / "calls"
+            bridge.write_text("""
+import fs from 'node:fs';
+const [command,name,id]=process.argv.slice(2);
+fs.appendFileSync(%s,JSON.stringify([command,name,id])+'\\n');
+if(command==='session')process.exit(name===process.env.FAIL_AT?3:0);
+const payload=fs.readFileSync(0,'utf8');
+if(!payload.includes('notebook-test'))process.exit(4);
+console.log(JSON.stringify({ok:true,value:{result:{updated:1,total:1,dirtyAfterSave:false,saveError:null}}}));
+""" % json.dumps(str(log)), encoding="utf-8")
+            with mock.patch.object(colab_sync,'BMCP_BRIDGE',bridge), mock.patch.object(colab_sync,'_backend','bridge'), \
+                    mock.patch.object(colab_sync,'_target',{}), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(colab_sync,'verify_from_drive') as verify:
+                nb = {'cells':[{'source':['hello'],'cell_type':'code'}],'metadata':{}}
+                for stage in ('new', 'delete', 'read', 'success'):
+                    log.unlink(missing_ok=True)
+                    with mock.patch.dict(os.environ,{'FAIL_AT':stage}):
+                        verify.side_effect = ValueError('check failed') if stage=='read' else None
+                        if stage=='success':
+                            self.assertEqual(colab_sync.sync_to_colab(nb,'notebook-test')['updated'],1)
+                        else:
+                            with self.assertRaises(ValueError if stage=='read' else subprocess.CalledProcessError):
+                                colab_sync.sync_to_colab(nb,'notebook-test')
+                    calls=[json.loads(line) for line in log.read_text().splitlines()]
+                    session=calls[0][2]
+                    self.assertTrue(session.startswith('colab-'))
+                    self.assertEqual(calls,[['session','new',session]]+([] if stage=='new' else
+                        [['-s',session,'--timeout'],['session','delete',session]]))
+                    self.assertNotIn('session',colab_sync._target)
+
+    def test_bridge_waits_for_execution_before_close_and_never_replays_uncertain_start(self):
+        import colab_sync
+        with tempfile.TemporaryDirectory() as tmp:
+            bridge = Path(tmp) / 'bridge.mjs'
+            log = Path(tmp) / 'events'
+            bridge.write_text("""
+import fs from 'node:fs';
+const record=s=>fs.appendFileSync(%s, s+"\\n");
+const [command,name]=process.argv.slice(2);
+if(command==="session"){record(name);process.exit(0)}
+const code=fs.readFileSync(0,"utf8");
+const run=code.includes('executionConfirmed');
+record(run?'dispatch':'save');
+const ack=process.env.ACK;
+const result=run?{ran:ack!=="refused",executionConfirmed:ack==="yes"||ack==="disconnected",kernelConnected:ack==="yes"||ack==="stale"}:
+    {updated:1,total:1,dirtyAfterSave:false,saveError:null,ran:true};
+console.log(JSON.stringify({ok:true,value:{result}}));
+""" % json.dumps(str(log)), encoding="utf-8")
+            nb = {'cells':[{'source':['print(42)'],'cell_type':'code'}],'metadata':{}}
+            with mock.patch.object(colab_sync,'BMCP_BRIDGE',bridge), mock.patch.object(colab_sync,'_target',{}), \
+                    mock.patch.object(colab_sync,'verify_from_drive'), mock.patch('colab_meter.start_meter') as meter, \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                for value in ('yes','no','refused','disconnected','stale'):
+                    log.unlink(missing_ok=True)
+                    with mock.patch.dict(os.environ,{'ACK':value}):
+                        if value == 'yes':
+                            report=colab_sync.sync_to_colab(nb,'offline',run_cell1=True)
+                            self.assertTrue(report.get('executionConfirmed'))
+                            self.assertEqual(meter.call_args.args[0], 'colab-offlin')
+                        elif value == 'refused':
+                            with self.assertRaisesRegex(RuntimeError,'not started'):
+                                colab_sync.sync_to_colab(nb,'offline',run_cell1=True)
+                        else:
+                            with self.assertRaisesRegex(RuntimeError,'[Uu]nconfirmed'):
+                                colab_sync.sync_to_colab(nb,'offline',run_cell1=True)
+                    self.assertEqual(log.read_text().splitlines(),
+                                     ['new','save','dispatch']+(['delete'] if value in ('yes','refused') else []))
+                    self.assertNotIn('session',colab_sync._target)
+                    self.assertEqual(meter.call_count,1)
+
+    def test_cell_receipt_needs_a_new_execution_on_the_selected_connected_kernel(self):
+        import colab_sync
+        code = colab_sync.RUN_FIRST_JS.replace('__DRIVE_ID__', json.dumps('test'))
+        harness = """
+const reports = [];
+for (const mode of ['confirm','unchanged','disconnected','wrong','noCounter']) {
+  let clicks = 0, ticks = 0;
+  globalThis.location={origin:'https://colab.research.google.com',pathname:'/drive/'+(mode==='wrong'?'test-other':'test')};
+  globalThis.CSS={escape:s=>s};
+  globalThis.setTimeout=resolve=>{ticks++; resolve()};
+  const button={click(){clicks++}};
+  const run={querySelector:()=>button,getAttribute:()=>null,hasAttribute:()=>false};
+  const first={getType:()=>'code',getId:()=>'a'};
+  if(mode!=='noCounter')first.getExecutionCount=()=>mode!=='unchanged'&&ticks>=2?8:7;
+  globalThis.document={querySelector:()=>({querySelector:()=>run})};
+  globalThis.window={colab:{global:{notebook:{cells:[first],getNotebookModel:()=>({isBackingFileDirty:()=>false}),
+    kernel:{isConnected:()=>mode!=='disconnected'}}}}};
+  const result=await (""" + code + """)();
+  reports.push([clicks,result.executionConfirmed]);
+}
+console.log(JSON.stringify(reports));
+"""
+        result = subprocess.run(['node','--input-type=module'],input=harness,text=True,capture_output=True,check=True)
+        self.assertEqual(json.loads(result.stdout),[[1,True],[1,False],[1,False],[0,False],[0,False]])
+
     def test_browsermcp_tier_is_skipped_when_not_configured(self):
         import colab_sync
         tried = []
@@ -418,6 +546,8 @@ class SyncTierTests(unittest.TestCase):
             ok, result = colab_sync._tiered('() => 1', {'drive_id': '__ANY__', 'url': 'u'})
         self.assertTrue(ok)
         self.assertEqual(tried, ['pw'])
+        with mock.patch.object(colab_sync,'BMCP_BRIDGE',None), mock.patch.object(colab_sync,'_sync_notebook',return_value={'ok':True}):
+            self.assertTrue(colab_sync.sync_to_colab({},'offline')['ok'])
         colab_sync._backend = None
 
 

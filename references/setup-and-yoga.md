@@ -13,7 +13,7 @@
 | Tailscale | 本机已安装并登录（≥ 1.78）；tailnet 建好 `svc:qwen` Service、`tag:colab`、OAuth 客户端，DNS 开启 **MagicDNS** 与 **HTTPS Certificates** | `tailscale version` |
 | HF 令牌（可选） | 现役模型均为公开权重，不需要；仅受限/限速模型时由 `HF_TOKEN` 或 `~/.cache/huggingface/token` 自动转发 | — |
 | Colab-yoga（可选） | Windows 托盘 / macOS 菜单栏 LLM GPU 管理台（不含视频/生图/ComfyUI），与本技能共用同一台 G4 | `python -X utf8 scripts/colab_cli.py yoga status` |
-| 浏览器驱动（可选） | 仅后备轨道（网页同步、零 OAuth 查账与强杀）需要：Node.js + 已登录 Google 的 Edge + Playwriter 或 `@playwright/cli` | 见下方兜底驱动 |
+| 浏览器驱动（可选） | 仅后备轨道（网页同步、零 OAuth 查账与强杀）需要：Node.js + 已登录的自动化浏览器 + 配置桥或扩展 | 见下方兜底驱动 |
 
 安装官方 CLI（`uv` 可通过 `winget install astral-sh.uv` 或 `pip` 安装）：
 
@@ -71,7 +71,7 @@ python -X utf8 scripts/colab_cli.py start > start.log 2>&1 &
 
 1. **`stop --all` 自动升级**：装了 Colab-yoga 时先调 bridge `stop_all`（按 endpoint 释放账号下全部分配）；手动等价命令（Git Bash）：`"$LOCALAPPDATA/Programs/Colab-yoga/runtime/python.exe" -u "$LOCALAPPDATA/Programs/Colab-yoga/bridge/colab_yoga_bridge.py" stop_all`。而 `stop <slug>` 仅清理连续两次（间隔 5s）均为 `[?]` 的无名分配，绝不碰有名字的会话。
 2. **Colab 网页手动终止**：右上角“代码执行程序 / Runtime” → “管理会话 / Manage sessions”，最终以 `status` 显示 `Active assignments: 0 | Burn rate: 0.00 CU/h` 为准。
-3. **浏览器强杀与双轨账单**（`colab_sync.py --release-all`、`colab_meter.py`）：需已登录 Google 的 Edge 并安装以下任一驱动：
+3. **浏览器强杀与双轨账单**（`colab_sync.py --release-all`、`colab_meter.py`）：需已登录 Google 的浏览器并安装以下任一驱动：
    - Playwriter：`npm install -g playwriter` + Edge 扩展 “Playwriter”（自定义路径设 `PLAYWRITER_ENTRY`）；
    - 或 `@playwright/cli`：`npm install -g @playwright/cli`；
-   - 或自备 BrowserMCP 桥脚本，路径写入 `COLAB_BROWSERMCP_BRIDGE` / `.secrets.json` 的 `browsermcp_bridge`。
+   - 或自备支持 `--stdin` 和命名会话的 BrowserMCP 兼容桥。配置后该桥独占执行，失败不重派。路径写入 `COLAB_BROWSERMCP_BRIDGE` / `.secrets.json` 的 `browsermcp_bridge`。

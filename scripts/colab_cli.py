@@ -940,7 +940,7 @@ def _release_leftovers(u: dict) -> dict:
     """Free assignments `colab stop` cannot name, cheapest route first; returns the fresh usage().
 
     1. Colab-yoga bridge `stop_all` (when installed): official unassign per endpoint, no browser.
-    2. colab_sync --release-all: Colab's /tun/m endpoints through a signed-in Edge tab (needs a browser driver,
+    2. colab_sync --release-all: Colab's /tun/m endpoints through a signed-in browser session (needs a browser driver,
        see "Browser fallback" in SKILL.md).
     Anything still active afterwards is for the person: Colab web page > Runtime > Manage sessions.
     """
@@ -952,7 +952,7 @@ def _release_leftovers(u: dict) -> dict:
             print('[colab_cli] Colab-yoga stop_all failed: %s' % err, flush=True)
         u = usage()
     if u['active']:
-        print('[colab_cli] %d assignment(s) left, trying colab_sync --release-all (needs a signed-in Edge tab)' % u['active'], flush=True)
+        print('[colab_cli] %d assignment(s) left, trying colab_sync --release-all (needs a signed-in browser session)' % u['active'], flush=True)
         subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('colab_sync.py')), '--release-all'], env=ENV)
         u = usage()
     if u['active']:
