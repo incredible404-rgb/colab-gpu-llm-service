@@ -29,7 +29,7 @@ The tests are offline: they must not call Google, Colab, Hugging Face or Tailsca
 ### Pull requests
 
 - One topic per pull request, branched from `main`.
-- CI runs the tests on Windows and macOS. A pull request is merged when it is green and reviewed.
+- CI runs the tests on Windows. The maintainer runs them on a Mac, and the result shows on the commit as "mac". A pull request is merged when both pass and it is reviewed.
 - Add or update tests for behavior you change.
 - When behavior changes, update `README.md`, `README.en.md`, `SKILL.md` and `references/` in the same pull request.
 - Commit subjects follow `feat: ...`, `fix: ...`, `docs: ...`, `test: ...`.
@@ -74,7 +74,7 @@ python -X utf8 -m unittest discover -p "test_*.py"
 ### Pull request
 
 - 一个 PR 只做一件事，从 `main` 拉分支。
-- CI 会在 Windows 和 macOS 上跑测试，通过并审过之后合并。
+- CI 在 Windows 上跑测试。Mac 上的由维护者来跑，结果会以「mac」显示在提交上。两边都通过并审过之后合并。
 - 行为有变时补上或更新测试。
 - 行为有变时，在同一个 PR 里更新 `README.md`、`README.en.md`、`SKILL.md` 和 `references/`。
 - 提交标题用 `feat: ...`、`fix: ...`、`docs: ...`、`test: ...`。
