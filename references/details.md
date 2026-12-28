@@ -79,7 +79,7 @@ flowchart LR
 
 自 CLI 0.7.5 起，由 CLI 创建的运行时（无论是 T4 还是 G4）若内核没有收到新的代码执行请求，会在创建后 21–35 分钟内被强制回收；单纯的 TFE ping、单个长跑单元格或正在进行的模型推理都不算数，且旧版 `RuntimeService/KeepAliveAssignment` RPC 会返回 `403 USER_PROJECT_DENIED`。每隔 30 秒执行一行轻量 `colab exec` 即可让 VM 持续存活（与 Wakeloom 本地模式同理）。`colab_keepalive.py` 在守护进程内按同样方式执行（每拍新连一次内核 websocket、执行、断开），不再每 30 秒起一个 CLI 进程；进程内失败会立即改用 `colab exec` 补上这一拍，设 `COLAB_KEEPALIVE_BEAT=exec` 可整体回退。2026-11-10 在 CPU 运行时上实测进程内心跳：连续 37 分钟、75 拍、0 失败，运行时未被回收；守护进程平均每拍约 76 ms CPU（旧方式每拍起 CLI 约 1.1 s）。2026-11-07 实测：T4 对照组在 21.0 分钟被回收，而心跳组完整存活满 42 分钟；运行 `qwen38-fn` 的 G4 实例在 77 次心跳间持续对外服务满 39 分钟（仅在 Cell 1 启动期间出现 1 次预期的队列超时，启动完成后 0 失败），直至闲置守卫干净地将其关停。
 
-`scripts/colab_cli.py` 封装并驱动官方 [`google-colab-cli`](https://github.com/googlecolab/google-colab-cli)（通过 `uv tool install "google-colab-cli==0.8.0"` 安装；首次 OAuth 授权必须由本人在自己的终端完成，见下方“前置条件”）。它执行由 `colab_kernel.py` 生成的完全相同的 Cell 1 代码（`colab_kernel.py --list` 列出的任一现役或归档模型），仅剥离了纯前端尾部（横幅、WebUI 弹窗、停止按钮），全程无需打开浏览器标签页。
+`scripts/colab_cli.py` 封装并驱动官方 [`google-colab-cli`](https://github.com/googlecolab/google-colab-cli)（通过 `uv tool install google-colab-cli` 安装；首次 OAuth 授权必须由本人在自己的终端完成，见下方“前置条件”）。它执行由 `colab_kernel.py` 生成的完全相同的 Cell 1 代码（`colab_kernel.py --list` 列出的任一现役或归档模型），仅剥离了纯前端尾部（横幅、WebUI 弹窗、停止按钮），全程无需打开浏览器标签页。
 
 CLI 0.7 移除了自带的保活守护进程。`start` 与 `launch` 会使用 CLI 自身的 Python 解释器在后台独立拉起 `scripts/colab_keepalive.py`：每 30 秒发送一次内核心跳，每 60 秒请求一次 `GET /tun/m/<endpoint>/keep-alive/`（带 `X-Colab-Tunnel: Google` 头），心跳顺带在云端机器里读 `/slots`，连续 `--idle-min`（默认 45）分钟没有推理就释放；没有释放成功会继续看管并每分钟重试。若本地电脑休眠，心跳随之停止，Colab 会在约 20 分钟内自动回收 VM。
 
@@ -210,7 +210,7 @@ python -X utf8 -m unittest   # 全部单元测试
 | 现象 | 处理 |
 |---|---|
 | `missing ... in .secrets.json / environment` | Tailscale 三项只填了一部分，或还有 `<YOUR_...>` 占位符没改；补齐，或三项都留空。这个检查在租机器之前 |
-| `colab CLI not found` / `colab` 不是内部或外部命令 | 脚本已会自己去 `~/.local/bin` 和 `uv tool dir --bin` 找；还报错就是没装：`python -m pip install uv && python -m uv tool install "google-colab-cli==0.8.0"`，不需要重开终端 |
+| `colab CLI not found` / `colab` 不是内部或外部命令 | 脚本已会自己去 `~/.local/bin` 和 `uv tool dir --bin` 找；还报错就是没装：`python -m pip install uv && python -m uv tool install google-colab-cli`，不需要重开终端 |
 | `not signed in to Google`（`--json` 时退出码 3） | 本人运行一次 `colab-llm login`。agent 可以运行 `colab-llm login --json`，把 `url` 交给本人，拿到授权码后运行 `colab-llm login --code <授权码>` |
 | `preflight failed, nothing was allocated` | 开卡前本地预检没过：按列出的条目修（CLI 的 `pythonw.exe`、本机 Tailscale 在线、Tailscale OAuth 凭据）；确认无碍再加 `--skip-preflight` |
 | `UnicodeEncodeError` | 控制台编码不是 UTF-8：统一用 `python -X utf8 scripts/...`（入口也已强制 UTF-8）；`start` 分配之后遇到任何异常都会释放本次创建的实例，仍请 `status` 核验 |
@@ -277,7 +277,7 @@ python -X utf8 check_local_mcp_bind.py
 | `scripts/add_model.py` | 用 Hugging Face 链接添加 GGUF 模型：检查放不放得下、登记、导出给 Colab-yoga；登记在本机的 `user_models.json`。也管移除和放回（`removed_models.json`） |
 | `scripts/archived_models.py` | 归档模型声明（`ARCHIVED_MODELS`），共用最新内核，可按 slug 直接启动 |
 | `scripts/colab_llm.py` | `colab-llm` 命令 |
-| `scripts/colab_account.py` | Google 账号与 Colab 机器：登录、余额、申请、释放，直接用官方 CLI 的客户端 |
+| `scripts/colab_account.py`、`lazy_import.py` | Google 账号与 Colab 机器：登录、余额、申请、释放，直接用官方 CLI 的客户端。只有这里知道官方 CLI 的内部，Colab-yoga 原样带着这两个文件 |
 | `scripts/colab_service.py` | 开机、加载、看管、释放的流程；`colab_cli.py` 是它的旧入口，含 `yoga` 子命令 |
 | `scripts/colab_forward.py` | 本机地址 `127.0.0.1:3428`，经 Colab 自己的端口代理连到模型 |
 | `scripts/machine_files.py` | 每台机器留多久、用了多少，记在 `~/.config/colab-llm` |

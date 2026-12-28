@@ -15,7 +15,7 @@ launch reads that same cell from notebooks/private/<model>.ipynb, else notebooks
 the kernel with LAUNCH_DETACHED=1, and polls http://<tailnet>:443/health until 200.
 The Tailscale service is raw TCP to llama-server, so HTTPS on that name never completes.
 
-Liveness: google-colab-cli (0.7.5 through 0.8.0) does not start a keep-alive daemon; a CLI runtime is pruned
+Liveness: google-colab-cli (since 0.7.5) does not start a keep-alive daemon; a CLI runtime is pruned
 21-35 min after creation unless the kernel sees fresh executions. start/launch therefore start
 colab_keepalive.py outside this shell: every 30 s it runs a one-line `colab exec` (the kernel
 heartbeat that keeps the VM), every 60 s it also GETs /tun/m/<endpoint>/keep-alive/, and it runs
@@ -134,14 +134,21 @@ def explain(err: colab_account.AccountError) -> str:
     return {
         p.NOT_INSTALLED: 'google-colab-cli is not installed. Install: ' + INSTALL_HINT,
         p.SIGNED_OUT: 'not signed in to Google: a person must run `colab-llm login` once (SKILL.md section 0)',
+        p.BAD_TOKEN: 'the saved Google sign-in cannot be read; run `colab-llm login --switch`',
+        p.BAD_CLIENT: 'Google refuses the client this sign-in was made with; run `colab-llm login --switch`',
         p.KEYRING: 'the system keyring, which holds the Google token, cannot be used',
         p.OFFLINE: 'Google cannot be reached from this PC',
+        p.NOT_NOW: 'Colab gives this account no machine at the moment; `colab-llm up --wait` goes on asking',
+        p.TOO_FAST: 'Colab says the requests come too fast; wait a few minutes',
+        p.STOPPED: 'stopped',
         p.NO_CAPACITY: 'Colab has no free machine of this type now; `colab-llm up --wait` asks until it has one',
         p.NOT_ENTITLED: 'this account may not use this GPU (compute units left? type right?)',
         p.ELSEWHERE: 'the account got a machine some other way meanwhile, so no second one was rented',
-        p.REFUSED: 'Google did not accept the code',
+        p.REFUSED: 'Google did not accept the sign-in',
         p.COLAB: 'Colab answered with an error',
-    }[err.problem] + (' [%s]' % err.detail if err.detail and err.problem is not p.NOT_INSTALLED else '')
+    }[err.problem] + (' [%s]' % err.detail if err.detail and err.problem is not p.NOT_INSTALLED else '') + (
+        '. The last request got no answer and it cannot be told now whether it brought a machine: check '
+        '`colab-llm status` once online' if err.unsure else '')
 
 
 def sessions() -> list[str]:
@@ -657,7 +664,7 @@ def launch_exec_code(cell: str) -> str:
     return prefix + cell
 
 
-def _told_waiting(attempt: int, waited_s: float, why: colab_account.Problem) -> None:
+def _told_waiting(attempt: int, waited_s: float, _next_s: float, why: colab_account.Problem) -> None:
     if attempt <= 3 or attempt % 10 == 0:
         print('[colab_cli] no machine yet (%s), asked %d times in %.0f min' % (why.value, attempt, waited_s / 60), flush=True)
 
@@ -688,6 +695,7 @@ def _find_or_rent(slug: str, gpu: str, wait_s: float) -> tuple[str, str, bool]:
                              gpu.upper(), ', '.join(m.name or m.endpoint for m in there)))
     print('[colab_cli] asking Colab for a %s' % gpu.upper(), flush=True)
     machine = colab_account.rent(gpu.upper(), slug, wait_s, _told_waiting)
+    machine_files.save_use(machine_files.Use(machine.endpoint, gpu.upper(), time.time(), time.time()))  # it is ours
     print('[colab_cli] rented %s (session %s), billing starts now' % (machine.endpoint, slug), flush=True)
     return slug, machine.endpoint, True
 

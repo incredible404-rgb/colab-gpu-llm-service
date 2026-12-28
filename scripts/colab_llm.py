@@ -1,4 +1,4 @@
-"""colab-llm: your own LLM on a Google Colab GPU, from the terminal or an agent. Nothing else has to be installed.
+"""colab-llm: the command line tool to run your own LLM on a Google Colab GPU. Nothing else has to be installed.
 
   colab-llm                      what is running, what it costs, what to do next
   colab-llm login                sign in to Google, once
@@ -43,7 +43,7 @@ from stdio_utf8 import force_utf8  # noqa: E402
 
 GPUS = ('G4', 'H100', 'A100', 'L4', 'T4')
 GPU_MIB = {'G4': 97_887, 'H100': 81_559, 'A100': 81_920, 'L4': 23_034, 'T4': 15_360}  # the most Colab gives of each
-EXIT = {Problem.SIGNED_OUT: 3, Problem.NO_CAPACITY: 4}
+EXIT = {Problem.SIGNED_OUT: 3, Problem.BAD_TOKEN: 3, Problem.BAD_CLIENT: 3, Problem.NO_CAPACITY: 4, Problem.NOT_NOW: 4}
 WAIT_DEFAULT = '6h'
 YOGA_ADDRESS = 'http://127.0.0.1:3427'  # Colab-yoga's own, docs/integration.md there
 
@@ -70,17 +70,23 @@ def explain(err: AccountError) -> str:
     p = Problem
     zh = {
         p.SIGNED_OUT: '还没有登录 Google。运行 colab-llm login。',
+        p.BAD_TOKEN: '本机存的 Google 登录读不出来。运行 colab-llm login --switch 重新登录。',
+        p.BAD_CLIENT: 'Google 不再接受这次登录用的客户端。运行 colab-llm login --switch 重新登录。',
         p.KEYRING: '系统凭据库用不了，Google 登录存在那里。',
         p.OFFLINE: '现在连不上 Google，检查网络或代理后再试。',
+        p.NOT_NOW: 'Colab 暂时不给这个账号分配机器。加 --wait 会继续申请。',
+        p.TOO_FAST: 'Colab 说申请得太频繁，过几分钟再试。',
+        p.STOPPED: '已停止。',
         p.NO_CAPACITY: 'Colab 现在没有空闲的这种 GPU。加 --wait 会一直申请到有为止。',
         p.NOT_ENTITLED: '这个账号用不了这种 GPU：算力单元用完了，或者套餐不含它。',
         p.ELSEWHERE: '等待期间账号上已经从别处开出一台，没有再租第二台。用 colab-llm status 看看。',
-        p.REFUSED: 'Google 没有接受这个授权码。重新运行 colab-llm login 拿一个新的。',
+        p.REFUSED: 'Google 没有接受这次登录。重新运行 colab-llm login。',
         p.COLAB: 'Colab 返回了错误，过一会儿再试。',
     }
     if not ZH or err.problem not in zh:
         return service.explain(err)
-    return zh[err.problem] + ('（%s）' % err.detail if err.detail else '')
+    return zh[err.problem] + ('（%s）' % err.detail if err.detail else '') + (
+        '最后一次申请没收到回音，现在也查不到有没有开出机器：联网后运行 colab-llm status 看一眼。' if err.unsure else '')
 
 
 # ─── Reading ─────────────────────────────────────────────────────────────────
@@ -171,9 +177,13 @@ def cmd_cost(args) -> dict:
 
 # ─── Signing in ──────────────────────────────────────────────────────────────
 
+def _pending() -> Path:
+    return machine_files.home() / 'login.json'
+
+
 def cmd_login(args) -> dict:
     if args.code:
-        colab_account.finish_login(args.code)
+        colab_account.finish_login(args.code, _pending())
     else:
         if not args.switch:
             with contextlib.suppress(AccountError):
@@ -184,11 +194,8 @@ def cmd_login(args) -> dict:
                 return s
         else:
             with contextlib.suppress(AccountError):
-                running = [m['id'] for m in status()['machines'] if m['kept_by'] == 'colab-llm']
-                if running:
-                    raise Failed('machine_running', tr('这个账号上还有机器在跑，换了账号就管不到它了。先运行 colab-llm down：%s',
-                                                       'A machine still runs on this account and could not be managed from another. Run colab-llm down first: %s') % ', '.join(running))
-        url = colab_account.begin_login()
+                _none_running()
+        url = colab_account.begin_login(_pending())
         if args.json or not sys.stdin.isatty():
             if not args.json:
                 print(tr('请本人打开这个地址并允许访问：', 'A person opens this address and allows access:') + '\n\n  %s\n' % url)
@@ -199,12 +206,28 @@ def cmd_login(args) -> dict:
                  'Sign in and allow access in the browser, then paste the code Google shows. If nothing opened, use this address:')
               + '\n\n  %s\n' % url)
         webbrowser.open(url)
-        colab_account.finish_login(input(tr('授权码：', 'Code: ')))
+        colab_account.finish_login(input(tr('授权码：', 'Code: ')), _pending())
     s = status()
     if not args.json:
         print(tr('登录好了。', 'Signed in.'))
         show_status(s)
     return {**s, 'signed_in': True}
+
+
+def cmd_logout(args) -> dict:
+    with contextlib.suppress(AccountError):  # signed out already, or offline: then nothing says what runs
+        _none_running()
+    colab_account.sign_out()
+    print(tr('已退出登录。Colab-yoga 和官方命令行用的是同一份登录，也一起退出了。',
+             'Signed out, and with it Colab-yoga and the official command line, which share this sign-in.'))
+    return {'ok': True, 'signed_in': False}
+
+
+def _none_running() -> None:
+    running = [m['id'] for m in status()['machines'] if m['ours'] or m['kept_by']]
+    if running:
+        raise Failed('machine_running', tr('这个账号上还有机器在跑，换了账号就管不到它了。先运行 colab-llm down：%s',
+                                           'A machine still runs on this account and could not be managed from another. Run colab-llm down first: %s') % ', '.join(running))
 
 
 # ─── The machine ─────────────────────────────────────────────────────────────
@@ -421,8 +444,8 @@ def parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--json', action='store_true', default=argparse.SUPPRESS, help=tr('给程序和 agent 看的输出', 'output for programs and agents'))
     top = _Parser(prog='colab-llm', parents=[common], description=tr(
-        '在 Google Colab 的 GPU 上跑你自己的大模型。不带命令运行，会告诉你现在的状态和下一步。',
-        'Your own LLM on a Google Colab GPU. Run without a command, it says what is going on and what to do next.'))
+        '命令行工具：在 Google Colab 的 GPU 上跑你自己的大模型。不带命令运行，会告诉你现在的状态和下一步。',
+        'Command line tool: your own LLM on a Google Colab GPU. Run without a command, it says what is going on and what to do next.'))
     top.set_defaults(run=cmd_status, watch=False, json=False)
     top.add_argument('--version', action='version', version=update_notice.current_tag() if '--version' in sys.argv else '')
     sub = top.add_subparsers(metavar=tr('命令', 'command'))
@@ -441,6 +464,7 @@ def parser() -> argparse.ArgumentParser:
     p = command('login', cmd_login, tr('登录 Google，只需一次', 'sign in to Google, once'))
     p.add_argument('--code', help=tr('Google 显示的授权码', 'the code Google showed'))
     p.add_argument('--switch', action='store_true', help=tr('换一个账号', 'use another account'))
+    command('logout', cmd_logout, tr('退出登录', 'sign out'))
     p = command('up', cmd_up, tr('开机并加载模型；已经开着就换成这个模型', 'rent a GPU and load a model, or switch the running one to it'))
     p.add_argument('model', nargs='?', help=tr('模型名，见 colab-llm models', 'model name, see colab-llm models'))
     p.add_argument('--gpu', type=str.upper, choices=GPUS, default='G4')

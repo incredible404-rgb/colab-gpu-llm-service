@@ -55,7 +55,7 @@ class RentTests(HomeCase):
         self.state = State()
         self.state.config_path = str(self.home / 'sessions.json')
         self.state._client = Client(Prod(domain=self.colab.url), session)
-        for patch in (mock.patch.object(account, '_state', return_value=self.state), mock.patch.object(account.time, 'sleep')):
+        for patch in (mock.patch.object(account, 'connect', return_value=self.state), mock.patch.object(account.time, 'sleep')):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -65,7 +65,7 @@ class RentTests(HomeCase):
         machine = account.rent('G4', 'm', 3600, lambda *a: told.append(a))
         self.assertEqual(len(set(self.colab.asked)), 1)  # one notebook in every request
         self.assertEqual([machine.endpoint], list(self.colab.machines.values()))
-        self.assertEqual([t[2] for t in told], [Problem.NO_CAPACITY, Problem.NO_CAPACITY, Problem.OFFLINE])
+        self.assertEqual([t[3] for t in told], [Problem.NO_CAPACITY, Problem.NO_CAPACITY, Problem.OFFLINE])
         self.assertEqual(self.state.store.get('m').endpoint, machine.endpoint)
 
     def test_without_waiting_a_lost_answer_is_still_found_and_a_refusal_is_said(self):
@@ -176,14 +176,19 @@ class RentTests(HomeCase):
         self.assertIn('gpu-browser', answer['error'])
         self.assertEqual((code, self.colab.asked), (1, []))
 
+    @staticmethod
+    def ours(name):
+        endpoint = account.rent('G4', name).endpoint
+        notes.save_use(notes.Use(endpoint, 'G4', time.time(), time.time()))
+        return endpoint
+
     def test_down_releases_its_own_and_others_only_when_told(self):
-        train = account.rent('G4', 'train').endpoint  # as `colab new -s train` leaves it: a name, but no note of ours
-        (self.home / 'use' / (train + '.json')).unlink()
+        account.rent('G4', 'train')  # as `colab new -s train` leaves it: a name, but no note of ours
         self.colab.machines['x'] = 'gpu-browser'
         self.assertEqual(self.run_cli('down')[1]['code'], 'not_ours')
         self.assertEqual(len(self.colab.machines), 2)
         self.colab.machines = {}
-        account.rent('G4', 'mine')
+        self.ours('mine')
         self.colab.machines['x'] = 'gpu-browser'
         code, answer = self.run_cli('down')
         self.assertEqual((code, answer['released'], self.stopped), (0, ['gpu-g4-2'], ['mine']))
@@ -195,7 +200,7 @@ class RentTests(HomeCase):
     def test_down_believes_the_account_not_the_answer(self):
         for how in (self.colab.kept, self.colab.ignored):
             self.colab.machines = {}
-            endpoint = account.rent('G4', 'mine').endpoint
+            endpoint = self.ours('mine')
             how.add(endpoint)
             code, answer = self.run_cli('down')
             self.assertEqual((code, answer['code']), (1, 'still_billing'))

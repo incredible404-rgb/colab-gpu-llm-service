@@ -206,7 +206,7 @@ def measure_keepalive(run_locked) -> list[dict]:
             client.session.credentials = None
             client.get_consumption_user_info.return_value = types.SimpleNamespace(consumption_rate_hourly=12.0, assignments_count=1)
             client.session.get.return_value = types.SimpleNamespace(status_code=200)
-            client.list_assignments.return_value = [types.SimpleNamespace(endpoint="ep", runtime_proxy_info=types.SimpleNamespace(token="t", url="u"))]
+            client.list_assignments.return_value = [types.SimpleNamespace(endpoint="ep", runtime_proxy_info=types.SimpleNamespace(token="t", url="u", expires_at=lambda: None))]
             fake_state = types.SimpleNamespace(store=store, client=client, get_session=lambda name, **kw: local)
             class FakeSess:
                 def get(self, *a, **kw): return types.SimpleNamespace(status_code=200, json=lambda: [{"is_processing": True, "n_past": 1}])
@@ -221,7 +221,7 @@ def measure_keepalive(run_locked) -> list[dict]:
                     if last_p[0] is not None: (light if len(sleeps) % 2 == 1 else full).append((now_p - last_p[0]) * 1000)
                     last_p[0] = now_p; sleeps.append(sec); clock["now"] += max(0.0, sec)
                     if len(sleeps) >= 60: raise _Done()
-                with mock.patch.object(ka, "_import_colab", return_value=(Exception, lambda: fake_state, lambda l, i: None, None)), \
+                with mock.patch.object(ka, "connect", return_value=fake_state), \
                         mock.patch("pathlib.Path.home", return_value=home), \
                         mock.patch.dict(os.environ, {"TAILNET_FQDN": SYN_CFG["tailnet_fqdn"], "LLAMA_API_KEY": "k", "COLAB_KEEPALIVE_BEAT": "", "COLAB_LLM_HOME": raw_td}), \
                         mock.patch.object(ka.secrets_config, "SECRETS_FILE", home / "no-secrets.json"), \

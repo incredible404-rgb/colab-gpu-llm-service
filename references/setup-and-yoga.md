@@ -8,14 +8,14 @@
 |---|---|---|
 | Colab 付费额度 | Colab Pro / Pro+ / 带 Colab 算力的 Google AI 订阅，或按量购买，账号能选 G4。估算见 [`cu-budget.md`](cu-budget.md) | `status` |
 | 主机 | Windows 10/11 或 macOS（Apple 芯片），Python 3.12+，Git | `python --version` |
-| 官方 Colab CLI | **google-colab-cli 0.8.0**，用 uv 装。固定版本，因为用到了它的内部接口 | `uv tool list` |
+| 官方 Colab CLI | google-colab-cli，用 uv 装，版本要和 `scripts/colab_path.py` 里的一致，因为用到了它的内部接口 | `uv tool list` |
 | Tailscale（可选） | 只有要从别的设备访问才需要，见 [`tailscale-serve.md`](tailscale-serve.md) | `tailscale version` |
 | 浏览器驱动（可选） | 只有浏览器后备轨道需要，见文末 | — |
 
 ```bash
 git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git
 cd colab-gpu-llm-service
-uv tool install "google-colab-cli==0.8.0"      # 没有 uv：python -m pip install uv，再 python -m uv tool install ...
+python -X utf8 scripts/colab_llm.py status      # 缺官方 CLI 时会打印该运行的安装命令
 python -X utf8 scripts/colab_llm.py login       # 本人登录一次；agent 走 SKILL.md 第 0 节的两步
 python -X utf8 scripts/colab_llm.py up --dry-run
 python -X utf8 scripts/colab_llm.py up
@@ -29,7 +29,7 @@ python -X utf8 scripts/colab_llm.py up
 
 ## 保活与 Colab-yoga 协同
 
-- **30 秒内核心跳（`colab_keepalive.py`）**：`google-colab-cli`（0.7.5–0.8.0）创建的实例无新代码执行 21–35 分钟会被回收。`start` / `launch` / `yoga wake` 后台每 30 秒直连内核执行心跳（失败退回 `colab exec`）、每 60 秒 ping TFE。心跳顺带在云端机器里读 `/slots`，满 45 分钟无推理就释放；没确认释放成功就继续看管，每分钟重试。同一个进程还提供本机地址，并记下这台机器用了多少。电脑休眠后约 20 分钟云端自动回收。
+- **30 秒内核心跳（`colab_keepalive.py`）**：`google-colab-cli`（0.7.5 起）创建的实例无新代码执行 21–35 分钟会被回收。`start` / `launch` / `yoga wake` 后台每 30 秒直连内核执行心跳（失败退回 `colab exec`）、每 60 秒 ping TFE。心跳顺带在云端机器里读 `/slots`，满 45 分钟无推理就释放；没确认释放成功就继续看管，每分钟重试。同一个进程还提供本机地址，并记下这台机器用了多少。电脑休眠后约 20 分钟云端自动回收。
 - **与 Colab-yoga 不打架**：心跳顺带读 VM 内 `http://127.0.0.1:7860/health`（2 秒超时，忽略失败），检测到托盘在下载/装载模型或空闲倒计时延长时自动推迟空闲停机。双方经 `~/.config/colab-cli/sessions.json` 认出同一台机器：`up` / `start` 遇到 Colab-yoga 开的 G4 就在上面换模型，不再租第二台，看管仍归 Colab-yoga，失败只报告、不替停；`yoga wake` 以出现 `WAKE_URL:` 判定成功。
 - **分工**：两边都能租、换模型、查看和释放，按习惯选一个；[Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) 是窗口，`colab-llm` 是命令行。
 

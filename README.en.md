@@ -1,14 +1,26 @@
-# colab-gpu-llm-service
+# colab-llm: a command line tool (CLI) to run your own LLM on Colab
 
 [中文](README.md) | English
 
 [![CI](https://github.com/incredible404-rgb/colab-gpu-llm-service/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/colab-gpu-llm-service/actions/workflows/ci.yml)
 
-Rent a GPU with 96 GB of memory on Google Colab and run the large language model you choose on it. One command, `colab-llm`, does all of it: signing in, renting, loading and switching models, watching the cost, deciding how long to stay, releasing. Type it yourself or leave it to an agent.
+**Since 1.5 this project is one command: `colab-llm`.** It rents a GPU with 96 GB of memory on Google Colab and runs the large language model you choose on it. Signing in, renting, loading and switching models, watching the cost, deciding how long to stay and releasing all happen in the terminal. Type it yourself or leave it to an agent.
+
+```console
+$ colab-llm up --wait --for 3h
+$ colab-llm
+Balance 612.40 compute units, using 12.35 an hour, 49.6 hours at this rate
+
+G4  gpu-g4-s-…
+  Model: Gemma-4-31B-it-ARA-Heretic-Q8_0 (idle for 2 min)
+  Address: http://127.0.0.1:3428/v1
+  Kept: kept until 12-28 21:30; it has used about 4.10
+$ colab-llm down
+```
 
 Once a model runs, its address on this computer is always `http://127.0.0.1:3428`. Open it in a browser to chat; `/v1` is an OpenAI-compatible API. Another machine or another model later does not change it.
 
-If you want a window and a tray icon, use [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) (its interface is in Chinese). It carries the model list from here, so this project need not be installed for it.
+It has no window. If you want one, and a tray icon, use [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) (its interface is in Chinese). It carries the model list from here, so this project need not be installed for it.
 
 ## The cost first
 
@@ -45,6 +57,7 @@ An account that has never used Colab must first accept the terms on the [Colab p
 | see how much was used | `colab-llm cost` |
 | read the model server's log | `colab-llm logs` |
 | release every machine on the account, also those started in the browser or by Colab-yoga | `colab-llm down --all` |
+| use another account, or sign out | `colab-llm login --switch`, `colab-llm logout` |
 
 With `--wait`, billing starts the moment a machine comes. Switching deletes the model that was on the machine, then downloads the new one. `down` without `--all` releases only a machine `colab-llm` started itself. The three options of `keep` also work right after `up`. A machine is looked after for at most 24 hours, and Colab may take it back earlier.
 
@@ -88,10 +101,12 @@ None are needed. To reach the model from a phone or another computer, or to set 
 - Your conversation reaches the rented machine through Google's own Colab channel. That passes 4 KB at a time, so words arrive in small batches; the content is the same.
 - Which GPUs you can rent, and whether one is free, is up to Google. A G4 often takes waiting.
 - Everything on the machine is gone once it is released.
+- **Keep a positive compute unit balance.** Under [Colab's rules](https://research.google.com/colaboratory/faq.html), free users may not bypass the notebook interface the way this does, and a paid account whose balance is used up falls back to the rules for free users. Using several accounts to get around limits is not allowed either. Google can restrict or close an account at any time; whether and how to use this is your decision.
+- `up --wait` sends one request at a time, at least 3 seconds after the last refusal, and slows down when Colab says it asks too often. Google does not say that asking repeatedly like this is allowed. If that worries you, leave `--wait` out.
 
 ## Coming from the earlier commands
 
-`python -X utf8 scripts/colab_cli.py start | status | stop` and the others still work and manage the same machine as `colab-llm`. From a clone, run the new command as `python -X utf8 scripts/colab_llm.py ...`; it needs the official Colab CLI installed with uv (`uv tool install "google-colab-cli==0.8.0"`). The twelve `make_*_notebook.py` files are gone: use `python -X utf8 scripts/colab_kernel.py <model>` with the same options.
+`python -X utf8 scripts/colab_cli.py start | status | stop` and the others still work and manage the same machine as `colab-llm`. From a clone, run the new command as `python -X utf8 scripts/colab_llm.py ...`; if the official Colab CLI is missing, it prints the command that installs it. The twelve `make_*_notebook.py` files are gone: use `python -X utf8 scripts/colab_kernel.py <model>` with the same options.
 
 ## More
 

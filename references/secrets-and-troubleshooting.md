@@ -46,7 +46,7 @@
 | 现象 | 原因与处理 |
 |---|---|
 | `missing ... in .secrets.json / environment` | Tailscale 三项只填了一部分，或还有 `<YOUR_...>` 占位符没改；补齐，或三项都留空。这个检查在租机器之前 |
-| `google-colab-cli is not installed` | 从克隆的仓库运行时要另装官方 CLI：`python -m pip install uv`，再 `python -m uv tool install "google-colab-cli==0.8.0"`，不需要重开终端。用 `uv tool install` 装的 `colab-llm` 已经带着它 |
+| `google-colab-cli is not installed` | 从克隆的仓库运行时要另装官方 CLI，报错里就是该运行的命令，不需要重开终端。用 `uv tool install` 装的 `colab-llm` 已经带着它 |
 | `not signed in to Google`（`--json` 时退出码 3） | 本人运行一次 `colab-llm login`；agent 走 `SKILL.md` 第 0 节的两步，不要自己等输入 |
 | 退出码 4，或 `Colab has no free machine` | Colab 现在没有空闲的这种 GPU。`colab-llm up --wait` 每次被拒后马上再申请，最多 6 小时（`--wait 10h` 可改）；同一次等待不会租出两台 |
 | `there is already a G4 on this account ...` | 账号上有一台这台电脑认不出的 G4，例如在网页里开的。为了不多花一份钱，没有再租。不要了就 `colab-llm down <编号>` |

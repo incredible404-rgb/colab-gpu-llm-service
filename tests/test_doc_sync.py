@@ -1,7 +1,6 @@
 """Executable doc-sync checks for colab-gpu-llm-service.
 
 Enforces that SKILL.md and README*.md stay in sync with:
-- scripts/colab_path.py COLAB_CLI_VERSION
 - scripts/colab_kernel.py MODELS (slugs + server aliases) and archived_models.ARCHIVED_MODELS
 - SKILL.md section 0 anchor referenced by colab_cli.py unauthorized errors
 - Relative Markdown links across all tracked .md files
@@ -18,20 +17,15 @@ REPO = Path(__file__).resolve().parents[1]
 
 import archived_models
 import colab_kernel
-import colab_path
 
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
 
 class DocSyncTests(unittest.TestCase):
-    def test_colab_cli_version_matches_docs(self) -> None:
-        want = colab_path.COLAB_CLI_VERSION
-        for name in ("SKILL.md", "README.md", "README.en.md"):
-            text = (REPO / name).read_text(encoding="utf-8")
-            mentions = re.findall(r"google-colab-cli(?:==|\s+)([0-9]+\.[0-9]+\.[0-9]+)", text)
-            self.assertTrue(mentions, f"{name} does not state google-colab-cli version")
-            bad = [v for v in mentions if v != want]
-            self.assertEqual(bad, [], f"{name} has stale google-colab-cli version(s) {bad}; expected {want}")
+    def test_no_document_names_a_colab_cli_release(self) -> None:
+        """It is named in pyproject.toml and colab_path.py; a document that repeats it is wrong after the next bump."""
+        for path in [*REPO.glob("*.md"), *(REPO / "references").glob("*.md")]:
+            self.assertNotIn("google-colab-cli==", path.read_text(encoding="utf-8"), path.name)
 
     def test_skill_model_registry_matches_code(self) -> None:
         skill = (REPO / "SKILL.md").read_text(encoding="utf-8")

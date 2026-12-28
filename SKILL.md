@@ -1,11 +1,11 @@
 ---
 name: colab-gpu-llm-service
-description: "在 Google Colab 付费 GPU（默认 G4 96GB）部署与管理大模型服务：启停实例、查状态与 CU 余额、显存核算与增删模型、清幽灵实例、排障及对接 Colab-yoga。"
+description: "用命令行工具 colab-llm 在 Google Colab 付费 GPU（默认 G4 96GB）跑大模型：开机与换模型、查状态与 CU 余额、改保留时间、释放、显存核算与增删模型、排障及对接 Colab-yoga。"
 ---
 
 # Colab GPU LLM Service
 
-用 `colab-llm` 在 Colab 租 GPU、加载模型、看花费、释放。不需要 Colab-yoga、浏览器或 Tailscale。模型就绪后在本机是 `http://127.0.0.1:3428/v1`（OpenAI 兼容，不校验密钥）。
+这个项目从 1.5 起是命令行工具（CLI）。用 `colab-llm` 在 Colab 租 GPU、加载模型、看花费、释放。不需要 Colab-yoga、浏览器或 Tailscale。模型就绪后在本机是 `http://127.0.0.1:3428/v1`（OpenAI 兼容，不校验密钥）。
 
 命令名：装过就用 `colab-llm`；只有克隆的仓库时用 `python -X utf8 scripts/colab_llm.py`，参数相同。agent 一律加 `--json`：标准输出是一个 JSON 对象，看 `ok`，失败看 `code` 和 `error`。退出码：0 成功，1 失败，2 用法不对，3 要本人登录，4 Colab 没有空位。
 
@@ -14,14 +14,15 @@ description: "在 Google Colab 付费 GPU（默认 G4 96GB）部署与管理大�
 1. **计费**：G4 约 12 CU/小时（约 1.2 美元），从分到机器起算，闲着也算。`up` 是花钱的动作，用户要求了才跑；`--wait` 会在几小时后突然开始计费，先说明。用完 `down`，再用 `status --json` 确认 `machines` 为空。
 2. **`down --all` 会停掉账号上的全部机器**，包括用户在网页里开的笔记本和 Colab-yoga 的。不带参数的 `down` 只停 `colab-llm` 自己开的那台；别处开的要写上编号，先问用户。
 3. **`up` 放后台跑**：下载几十到一百多 GB，常要几分钟，最长一小时。过程在标准错误里，成功的最后一行是 JSON。失败时它会释放自己刚租的机器，仍要用 `status` 核实。
-4. **登录归本人**：退出码 3 时停手，走第 0 节。不要跑会等输入的 `colab sessions`。
-5. **密钥**：设置文件、runners 和 `notebooks/private/` 含真实密钥，不回显、不提交、不外传。
-6. **以实时输出为准**：余额、费率、模型清单问命令，不凭本文档回答。
+4. **条款**：账号必须有正的算力余额，余额用完后这种用法不被 Colab 允许；不要用多个账号绕开限制，也不要自己加跑申请循环。
+5. **登录归本人**：退出码 3 时停手，走第 0 节。不要跑会等输入的 `colab sessions`。
+6. **密钥**：设置文件、runners 和 `notebooks/private/` 含真实密钥，不回显、不提交、不外传。
+7. **以实时输出为准**：余额、费率、模型清单问命令，不凭本文档回答。
 
 ## 0. 安装与登录
 
 ```bash
-uv tool install git+https://github.com/incredible404-rgb/colab-gpu-llm-service   # 自带 google-colab-cli 0.8.0
+uv tool install git+https://github.com/incredible404-rgb/colab-gpu-llm-service   # 官方的 google-colab-cli 会一并装好
 colab-llm login --json                 # 得到 url，交给本人在浏览器里打开并允许
 colab-llm login --code <授权码>         # 本人把 Google 显示的授权码给你后运行
 colab-llm up --dry-run --json          # 全部检查一遍，不租机器
