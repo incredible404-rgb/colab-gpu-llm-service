@@ -123,12 +123,12 @@ class StartReleasesTests(unittest.TestCase):
                 mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
                 mock.patch.object(colab_service, 'preflight'), \
                 mock.patch.object(colab_service, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 0}), \
-                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, created)), \
+                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, 'gpu-1', created)), \
                 mock.patch.object(colab_service, 'start_keepalive'), \
                 mock.patch.object(colab_service, '_keepalive_running', return_value=False), \
                 mock.patch.object(colab_service, 'stop_keepalive', side_effect=lambda s: self.daemons_stopped.append(s)), \
                 mock.patch.object(colab_service, 'exec_stream', side_effect=exec_error), \
-                mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+                mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
                 contextlib.redirect_stdout(io.StringIO()):
             try:
                 colab_service.cmd_start(SLUG, 'G4', 45, False, keep_on_fail)
@@ -172,9 +172,9 @@ class StartReleasesTests(unittest.TestCase):
                 mock.patch.object(colab_service, 'notebook_first_cell', return_value='print(1)\n'), \
                 mock.patch.object(colab_service, 'preflight'), \
                 mock.patch.object(colab_service, 'usage', return_value={'balance': 1.0, 'rate': 0.0, 'active': 0}), \
-                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, True)), \
+                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, 'gpu-1', True)), \
                 mock.patch.object(colab_service, 'start_keepalive', side_effect=ValueError('boom')), \
-                mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+                mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(ValueError):
                 colab_service.cmd_launch(SLUG, 'G4', 45)

@@ -174,12 +174,12 @@ class LaunchReleaseTests(unittest.TestCase):
                 mock.patch.object(colab_service, 'notebook_first_cell', return_value='print(1)\n'), \
                 mock.patch.object(colab_service, 'preflight'), \
                 mock.patch.object(colab_service, 'usage', return_value={'balance': 5.0, 'rate': 0.0, 'active': 0}), \
-                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, created)), \
+                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, 'gpu-1', created)), \
                 mock.patch.object(colab_service, '_keepalive_running', return_value=keepalive_running), \
                 mock.patch.object(colab_service, 'start_keepalive'), \
                 mock.patch.object(colab_service, 'stop_keepalive', side_effect=daemons.append), \
                 mock.patch.object(colab_service, 'exec_stream', side_effect=fake_exec), \
-                mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+                mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
                 mock.patch.object(colab_service, 'time', fake_time), \
                 mock.patch('requests.get', return_value=response), quiet():
             try:
@@ -226,12 +226,12 @@ class StartReusedSessionTests(unittest.TestCase):
                 mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
                 mock.patch.object(colab_service, 'preflight'), \
                 mock.patch.object(colab_service, 'usage', return_value={'balance': 5.0, 'rate': 0.0, 'active': 1}), \
-                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, False)), \
+                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, 'gpu-1', False)), \
                 mock.patch.object(colab_service, '_keepalive_running', return_value=True), \
                 mock.patch.object(colab_service, 'start_keepalive'), \
                 mock.patch.object(colab_service, 'exec_stream', return_value=exec_rc), \
                 mock.patch.object(colab_service, 'remote_check', return_value=False), \
-                mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), quiet():
+                mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), quiet():
             rc = colab_service.cmd_start(SLUG, 'G4', 45, False, False)
         return rc, stopped
 

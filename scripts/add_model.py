@@ -499,6 +499,8 @@ def save(path: Path, data: dict | list) -> None:
 def change(path: Path, data: dict | list, before: dict | list) -> None:
     """Store one of the two registry files and export the runners; when the export fails, neither has happened."""
     save(path, data)
+    if os.environ.get('COLAB_YOGA_EXPORT') == '0':  # an installed colab-llm has a list of its own, not Colab-yoga's
+        return
     try:
         with contextlib.redirect_stdout(sys.stderr):
             if not ck.export_yoga_runners(load_config([])[0]):

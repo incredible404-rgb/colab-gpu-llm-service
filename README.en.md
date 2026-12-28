@@ -44,9 +44,9 @@ An account that has never used Colab must first accept the terms on the [Colab p
 | stay until you release it | `colab-llm keep --hold` |
 | see how much was used | `colab-llm cost` |
 | read the model server's log | `colab-llm logs` |
-| release every machine on the account, also those started in the browser | `colab-llm down --all` |
+| release every machine on the account, also those started in the browser or by Colab-yoga | `colab-llm down --all` |
 
-With `--wait`, billing starts the moment a machine comes. The three options of `keep` also work right after `up`. A machine is looked after for at most 24 hours, and Colab may take it back earlier.
+With `--wait`, billing starts the moment a machine comes. Switching deletes the model that was on the machine, then downloads the new one. `down` without `--all` releases only a machine `colab-llm` started itself. The three options of `keep` also work right after `up`. A machine is looked after for at most 24 hours, and Colab may take it back earlier.
 
 ## Models
 

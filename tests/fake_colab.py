@@ -15,7 +15,9 @@ class FakeColab(ThreadingHTTPServer):
         self.answers = []  # for each request for a machine: 'ok' (also when empty), 'lost', or an HTTP status
         self.machines = {}  # notebook -> endpoint
         self.asked = []  # the notebook of each request for a machine
-        self.kept = set()  # endpoints that cannot be released
+        self.kept = set()  # endpoints whose release fails
+        self.ignored = set()  # and those whose release is answered as done, but is not
+        self.on_ask = lambda: None  # called with each request for a machine
         self.passes = 0
         self.refuse_pass = None  # a pass the proxy no longer takes
         self.seen = []  # (path, headers, body) of what reached the model
@@ -57,7 +59,7 @@ class _Handler(BaseHTTPRequestHandler):
                                'assignmentsCount': len(colab.machines)})
         if what == 'assignments':
             return self._json({'assignments': [
-                {'accelerator': 'G4', 'endpoint': e, 'variant': 1, 'machineShape': 0, 'runtimeProxyInfo': self._proxy()}
+                {'accelerator': 'T4' if 't4' in e else 'G4', 'endpoint': e, 'variant': 1, 'machineShape': 0, 'runtimeProxyInfo': self._proxy()}
                 for e in colab.machines.values()]})
         if what == 'assign' and self.command == 'GET':
             there = colab.machines.get(query['nbh'])
@@ -65,6 +67,7 @@ class _Handler(BaseHTTPRequestHandler):
                               {'acc': 'G4', 'nbh': query['nbh'], 'token': 'xsrf', 'variant': 'GPU'})
         if what == 'assign':
             colab.asked.append(query['nbh'])
+            colab.on_ask()
             answer = colab.answers.pop(0) if colab.answers else 'ok'
             if isinstance(answer, int):
                 return self._json({}, answer)
@@ -79,7 +82,7 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._json({'token': 'xsrf'})
             if endpoint in colab.kept:
                 return self._json({}, 500)
-            colab.machines = {n: e for n, e in colab.machines.items() if e != endpoint}
+            colab.machines = {n: e for n, e in colab.machines.items() if e != endpoint or e in colab.ignored}
             return self._json({})
         if what == 'runtime-proxy-token':
             colab.passes += 1

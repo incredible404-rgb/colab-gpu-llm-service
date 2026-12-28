@@ -1,10 +1,12 @@
-"""What this PC notes down about a Colab machine: how long it is to be kept, and what it has used.
+"""What this PC notes down about a Colab machine: how long it is to be kept, whether a model is being loaded onto it,
+and what it has used.
 
 One small file for each fact and machine under ~/.config/colab-llm (or $COLAB_LLM_HOME), so that the command and
 the keep-alive process never write the same one. Nothing here talks to Colab.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -13,7 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 DEFAULT_IDLE_MIN = 45
-LONGEST_S = 7 * 24 * 3600  # an end further away than this is a mistake
+LONGEST_S = 24 * 3600  # as long as the keep-alive process looks after a machine
 
 
 def home() -> Path:
@@ -102,6 +104,27 @@ def parse_span(text: str) -> float:
     return sum(float(n) * unit for n, unit in zip(parts.groups(), (86400, 3600, 60)) if n)
 
 
+# ─── Loading a model ─────────────────────────────────────────────────────────
+
+LOADING_AT_MOST_S = 3700  # a little more than `up` waits for a model
+
+
+@contextlib.contextmanager
+def loading(endpoint: str):
+    """Around a load: meanwhile the machine is in use, though its server says nothing or still idles with the old model."""
+    write_json(_file('loading', endpoint), {'pid': os.getpid(), 'since': time.time()})
+    try:
+        yield
+    finally:
+        _file('loading', endpoint).unlink(missing_ok=True)
+
+
+def is_loading(endpoint: str, pid_alive) -> bool:
+    """Not so when the process that loads was killed, or takes longer than it can."""
+    data = read_json(_file('loading', endpoint))
+    return data is not None and time.time() - data['since'] < LOADING_AT_MOST_S and pid_alive(data['pid'])
+
+
 # ─── What a machine has used ─────────────────────────────────────────────────
 
 @dataclass
@@ -139,7 +162,7 @@ def all_uses() -> list[Use]:
 def forget_old(days: int = 90) -> None:
     """Drop what was noted about machines gone for that long."""
     limit = time.time() - days * 86400
-    for kind in ('keep', 'use'):
+    for kind in ('keep', 'loading', 'use'):
         for path in (home() / kind).glob('*.json'):
             if path.stat().st_mtime < limit:
                 path.unlink(missing_ok=True)

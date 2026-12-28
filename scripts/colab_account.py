@@ -30,7 +30,6 @@ WAIT_EVERY_S = 3.0  # at least this from one request to the next, for refusals t
 WAIT_REQUEST_S = 45
 WAIT_SLOWEST_S = 120.0  # as far as "too many requests" stretches that
 WAIT_RETRY_AFTER_MAX_S = 600.0
-WAIT_RECHECK_S = 60.0  # how often to look whether the account got a machine some other way
 
 
 class Problem(str, Enum):
@@ -230,15 +229,31 @@ def snapshot() -> Snapshot:
     return Snapshot(info.paid_compute_units_balance, info.consumption_rate_hourly, machines)
 
 
-def _record(name: str, gpu: str, shape, answer) -> Machine:
-    """Save the new machine under a session name, as `colab new` does."""
+def _take(name: str, gpu: str, shape, answer) -> Machine:
+    """Save the new machine under a session name, as `colab new` does. It goes back when that fails, or when the
+    account got another one of this type while the request was out: one was asked for, not two."""
     client = _official('client')
     proxy = answer.runtime_proxy_info
-    _state().store.add(_official('state').SessionState(
-        name=name, token=proxy.token, url=proxy.url, endpoint=answer.endpoint, token_expires_at=proxy.expires_at(),
-        variant=client.Variant.GPU.value, accelerator=gpu,
-        machine_shape=(client.Shape.HIGH_RAM if shape == client.Shape.HIGH_RAM else client.Shape.STANDARD).name))
+    try:
+        _state().store.add(_official('state').SessionState(
+            name=name, token=proxy.token, url=proxy.url, endpoint=answer.endpoint, token_expires_at=proxy.expires_at(),
+            variant=client.Variant.GPU.value, accelerator=gpu,
+            machine_shape=(client.Shape.HIGH_RAM if shape == client.Shape.HIGH_RAM else client.Shape.STANDARD).name))
+    except BaseException:
+        release([answer.endpoint])
+        raise
+    other = _there(gpu, answer.endpoint)
+    if other:
+        left = release([answer.endpoint])
+        raise AccountError(Problem.ELSEWHERE, other + (', and %s could not be given back' % left[0] if left else ''))
     return Machine(answer.endpoint, gpu, (name,))
+
+
+def _there(gpu: str, besides: str = '') -> str | None:
+    """A machine of this type on the account, None also when that cannot be asked now."""
+    with contextlib.suppress(AccountError):
+        return next((m.endpoint for m in _machines() if m.gpu == gpu and m.endpoint != besides), None)
+    return None
 
 
 def _slow_down(err) -> float | None:
@@ -261,7 +276,7 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
     accelerator, variant = client.Accelerator(gpu), client.Variant.GPU
     shape = None if gpu in SINGLE_SHAPE_GPUS else client.Shape.HIGH_RAM
     notebook, start = uuid.uuid4(), time.monotonic()
-    checked, every, attempt = start, WAIT_EVERY_S, 0
+    every, attempt = WAIT_EVERY_S, 0
     os.environ['COLAB_CLI_ASSIGN_RETRIES'] = '0'  # it would wait 10, 20 and 40 s by itself
     os.environ['COLAB_CLI_REQUEST_TIMEOUT'] = str(WAIT_REQUEST_S)
 
@@ -279,8 +294,11 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
             asked = time.monotonic()
             try:
                 with _asking():
-                    return _record(name, gpu, shape, state.client.assign(notebook, variant, accelerator, shape))
+                    answer = state.client.assign(notebook, variant, accelerator, shape)
+                return _take(name, gpu, shape, answer)
             except AccountError as err:
+                if err.problem is Problem.ELSEWHERE:
+                    raise
                 if err.problem is Problem.NOT_ENTITLED and shape is not None:
                     shape = None  # not to be had with high memory: the standard size from here on
                     continue
@@ -291,27 +309,24 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
                 if not worth_it or now - start >= wait_s:
                     found = overlooked()
                     if found:
-                        return _record(name, gpu, shape, found)
+                        return _take(name, gpu, shape, found)
                     raise
                 pause = max(0.0, every - (now - asked))
                 if slow is not None:
                     every = min(every * 2, WAIT_SLOWEST_S)
                     pause = min(max(every, slow), WAIT_RETRY_AFTER_MAX_S)
-                if now - checked > WAIT_RECHECK_S and err.problem is not Problem.OFFLINE:
-                    checked, there = now, None
-                    with contextlib.suppress(AccountError):
-                        there = next((m for m in _machines() if m.gpu == gpu), None)
-                    if there:
-                        found = overlooked()
-                        if found:
-                            return _record(name, gpu, shape, found)
-                        raise AccountError(Problem.ELSEWHERE, there.endpoint) from None
                 told(attempt, now - start, err.problem)
                 time.sleep(pause)
+                there = _there(gpu)  # before every request: another program may have got one meanwhile
+                if there:
+                    found = overlooked()
+                    if found:
+                        return _take(name, gpu, shape, found)
+                    raise AccountError(Problem.ELSEWHERE, there) from None
     except KeyboardInterrupt:
         found = overlooked()
-        if found:
-            release([found.endpoint])
+        if found and release([found.endpoint]):
+            print('NOT released, it still bills: ' + found.endpoint, file=sys.stderr, flush=True)
         raise
 
 

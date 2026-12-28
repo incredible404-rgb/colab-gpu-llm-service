@@ -593,6 +593,7 @@ class LaunchDetachTests(unittest.TestCase):
             py3.parent.mkdir(parents=True)
             py3.write_text('')
             with mock.patch.object(colab_service.os, 'name', 'posix'), \
+                 mock.patch.object(colab_service.sys, 'executable', td + '/python'), \
                  mock.patch.dict(os.environ, {'UV_TOOL_DIR': str(uv_tools)}):
                 self.assertEqual(colab_service._cli_pythons(), (py3, py3))
             cli_dir = Path(td) / 'cli'
@@ -714,10 +715,10 @@ class LaunchDetachTests(unittest.TestCase):
              mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
              mock.patch.object(colab_service, 'preflight'), \
              mock.patch.object(colab_service, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 0}), \
-             mock.patch.object(colab_service, '_ensure_session', return_value=('qwen38-huihui-v2', True)), \
+             mock.patch.object(colab_service, '_ensure_session', return_value=('qwen38-huihui-v2', 'gpu-1', True)), \
              mock.patch.object(colab_service, '_keepalive_running', return_value=False), \
              mock.patch.object(colab_service, 'start_keepalive', side_effect=SystemExit('daemon failed')), \
-             mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+             mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
                 colab_service.cmd_start('qwen38-huihui-v2', 'G4', 45, False, False)
@@ -729,12 +730,12 @@ class LaunchDetachTests(unittest.TestCase):
              mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
              mock.patch.object(colab_service, 'preflight'), \
              mock.patch.object(colab_service, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 1}), \
-             mock.patch.object(colab_service, '_ensure_session', return_value=('qwen38-huihui-v2', False)), \
+             mock.patch.object(colab_service, '_ensure_session', return_value=('qwen38-huihui-v2', 'gpu-1', False)), \
              mock.patch.object(colab_service, '_serves', return_value=False), \
              mock.patch.object(colab_service, '_keepalive_running', return_value=True), \
              mock.patch.object(colab_service, 'start_keepalive', side_effect=SystemExit('daemon failed')), \
              mock.patch.object(colab_service, 'stop_keepalive', side_effect=AssertionError('daemon was not started here')), \
-             mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+             mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
                 colab_service.cmd_start('qwen38-huihui-v2', 'G4', 45, False, False)

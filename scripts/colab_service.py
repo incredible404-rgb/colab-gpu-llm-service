@@ -607,6 +607,17 @@ def headless_setup(slug: str, config: dict, idle_min: int) -> str:
     return prefix + setup
 
 
+def switch_setup(slug: str, config: dict) -> str:
+    """headless_setup for a machine that has run another model: the notebook's own switch cell, which stops the old
+    server and deletes the other models' files first. Two of the large ones do not fit on one disk."""
+    from colab_kernel import ALL_MODELS, SWITCH_TEMPLATE
+    payload = {s: {'root_dir': m['root_dir']} for s, m in ALL_MODELS.items()}
+    payload[slug].update(alias=ALL_MODELS[slug]['alias'], min_vram_mib=ALL_MODELS[slug]['min_vram_mib'],
+                         code=headless_setup(slug, config, 0))
+    return (SWITCH_TEMPLATE.replace('__DEFAULT__', repr(slug)).replace('__OPTIONS__', json.dumps([slug]))
+            .replace('__PAYLOAD__', repr(payload)))
+
+
 def notebook_path(slug: str) -> Path:
     """The private build in notebooks/private/ when there is one, else notebooks/ (older private builds and the
     committed sanitized notebooks live there). The path returned for a missing file is the private one."""
@@ -648,15 +659,26 @@ def _told_waiting(attempt: int, waited_s: float, why: colab_account.Problem) -> 
         print('[colab_cli] no machine yet (%s), asked %d times in %.0f min' % (why.value, attempt, waited_s / 60), flush=True)
 
 
-def _ensure_session(slug: str, gpu: str, wait_s: float = 0) -> tuple[str, bool]:
-    """(session, created): the machine of this type that is already there, under the name it has, else a new one."""
+def _ensure_session(slug: str, gpu: str, wait_s: float = 0) -> tuple[str, str, bool]:
+    """(session, endpoint, created): the machine of this type that is already there, under the name it has, else a
+    new one. One process at a time: two that wait would each get a machine the moment there are some again."""
+    import filelock
+    machine_files.home().mkdir(parents=True, exist_ok=True)
+    try:
+        with filelock.FileLock(machine_files.home() / 'rent.lock', timeout=0):
+            return _find_or_rent(slug, gpu, wait_s)
+    except filelock.Timeout:
+        raise SystemExit('another `up` is already asking for a machine; nothing was rented by this one') from None
+
+
+def _find_or_rent(slug: str, gpu: str, wait_s: float) -> tuple[str, str, bool]:
     there = [m for m in colab_account.snapshot().machines if m.gpu == gpu.upper()]
     named = [m for m in there if m.names]
     mine = next((m for m in named if slug in m.names), named[0] if len(named) == 1 else None)
     if mine:
         session = slug if slug in mine.names else mine.name
         print('[colab_cli] reusing the %s that is already there (session %s)' % (mine.gpu, session), flush=True)
-        return session, False
+        return session, mine.endpoint, False
     if there:
         raise SystemExit('there is already a %s on this account that this PC cannot tell apart or did not start (%s); '
                          'nothing was rented. See `colab-llm status`; `colab-llm down <id>` releases one' % (
@@ -664,12 +686,24 @@ def _ensure_session(slug: str, gpu: str, wait_s: float = 0) -> tuple[str, bool]:
     print('[colab_cli] asking Colab for a %s' % gpu.upper(), flush=True)
     machine = colab_account.rent(gpu.upper(), slug, wait_s, _told_waiting)
     print('[colab_cli] rented %s (session %s), billing starts now' % (machine.endpoint, slug), flush=True)
-    return slug, True
+    return slug, machine.endpoint, True
 
 
 def _keepalive_running(session: str) -> bool:
     st = keepalive_state(session)
     return bool(st and _pid_alive(int(st.get('pid') or 0)))
+
+
+def _release_session(session: str) -> bool:
+    """Give back the machine of this name and no other; says so when it still bills."""
+    try:
+        left = release_machines([m for m in colab_account.snapshot().machines if session in m.names])
+    except colab_account.AccountError as err:
+        left = [explain(err)]
+    if left:
+        print('[colab_cli] NOT released, it may still bill: %s. Run `colab-llm down`, or end it at '
+              'https://colab.research.google.com > Runtime > Manage sessions' % left[0], flush=True)
+    return not left
 
 
 def _abandon(slug: str, state: dict, reason: str, keep: bool = False) -> None:
@@ -685,7 +719,7 @@ def _abandon(slug: str, state: dict, reason: str, keep: bool = False) -> None:
     session = state.get('session', slug)
     if state.get('created'):
         print('[colab_cli] %s; releasing the runtime so a failed run does not keep burning CU' % reason, flush=True)
-        cmd_stop([session])
+        _release_session(session)
         return
     print('[colab_cli] %s; the reused session %s keeps running (stop it with: stop %s)' % (reason, session, session), flush=True)
     if state.get('keepalive_started'):
@@ -743,7 +777,7 @@ def _cmd_launch(slug: str, gpu: str, idle_min: int, state: dict, skip_preflight:
     t_assign = time.monotonic()
     info['assign_begin'] = time.time()
     print('[colab_cli] assign_begin epoch=%.3f wall=%s' % (info['assign_begin'], time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
-    session, state['created'] = _ensure_session(slug, gpu)
+    session, endpoint, state['created'] = _ensure_session(slug, gpu)
     state['ensured'], state['session'] = True, session
     assign_s = time.monotonic() - t_assign
     info['assign_s'] = assign_s
@@ -757,7 +791,8 @@ def _cmd_launch(slug: str, gpu: str, idle_min: int, state: dict, skip_preflight:
         _abandon(slug, state, 'keep-alive failed')
         raise
     t_exec = time.monotonic()
-    rc = exec_stream(session, cell_exec_code, timeout_s=3600)
+    with machine_files.loading(endpoint):
+        rc = exec_stream(session, cell_exec_code, timeout_s=3600)
     exec_s = time.monotonic() - t_exec
     info['exec_s'] = exec_s
     print('[colab_cli] exec_returned %.1fs rc=%s wall=%s' % (exec_s, rc, time.strftime('%Y-%m-%d %H:%M:%S')), flush=True)
@@ -856,7 +891,7 @@ def cmd_start(slug: str, gpu: str, idle_min: int, verify: bool, keep_on_fail: bo
     before = usage()
     print('[colab_cli] balance %.2f CU, %d active' % (before['balance'] or 0, before['active']), flush=True)
     state = {'created': False, 'ensured': False, 'released': False, 'keepalive_started': False}
-    session, state['created'] = _ensure_session(slug, gpu, wait_s)
+    session, endpoint, state['created'] = _ensure_session(slug, gpu, wait_s)
     state['ensured'], state['session'] = True, session
 
     def release(reason: str):
@@ -865,7 +900,7 @@ def cmd_start(slug: str, gpu: str, idle_min: int, verify: bool, keep_on_fail: bo
     try:
         try:
             if keep is not None:
-                machine_files.save_keep(dict(session_endpoints())[session], keep)
+                machine_files.save_keep(endpoint, keep)
             _begin_keepalive(session, idle_min, state)  # before the long download: without the kernel heartbeat the VM is reclaimed in ~20 min
         except SystemExit as err:
             print('[colab_cli] %s' % err, flush=True)
@@ -875,13 +910,19 @@ def cmd_start(slug: str, gpu: str, idle_min: int, verify: bool, keep_on_fail: bo
         if not state['created'] and _serves(slug, session):
             print('[colab_cli] %s is already being served' % slug, flush=True)
             return 0
-        rc = exec_stream(session, code, timeout_s=3600)
+        if not state['created']:
+            code = switch_setup(slug, config)
+        with machine_files.loading(endpoint):
+            rc = exec_stream(session, code, timeout_s=3600)
         ok = rc == 0 and remote_check(config, slug, session)
         if ok and verify:
             ok = exec_stream(session, _cells(slug, config)['verify-' + slug], timeout_s=1800) == 0
-        after = usage()
-        print('[colab_cli] start %s in %.0fs | balance %.2f CU | rate %.2f CU/h' % (
-            'OK' if ok else 'FAILED', time.monotonic() - t0, after['balance'] or 0, after['rate'] or 0), flush=True)
+        try:
+            after = usage()
+            account = ' | balance %.2f CU | rate %.2f CU/h' % (after['balance'], after['rate'])
+        except colab_account.AccountError as err:  # no reason to give up a model that runs
+            account = ' | balance unknown: %s' % explain(err)
+        print('[colab_cli] start %s in %.0fs%s' % ('OK' if ok else 'FAILED', time.monotonic() - t0, account), flush=True)
         if ok:
             _refresh_magpie_plugin()
         else:

@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +31,7 @@ import machine_files  # noqa: E402
 if not (HERE.parent / '.secrets.example.json').is_file():  # installed: this folder is replaced by every update
     os.environ.setdefault('COLAB_LLM_SECRETS', str(machine_files.home() / 'settings.json'))
     os.environ.setdefault('COLAB_USER_MODELS', str(machine_files.home() / 'user_models.json'))
+    os.environ.setdefault('COLAB_YOGA_EXPORT', '0')
 
 import colab_account  # noqa: E402
 import colab_forward  # noqa: E402
@@ -43,6 +45,7 @@ GPUS = ('G4', 'H100', 'A100', 'L4', 'T4')
 GPU_MIB = {'G4': 97_887, 'H100': 81_559, 'A100': 81_920, 'L4': 23_034, 'T4': 15_360}  # the most Colab gives of each
 EXIT = {Problem.SIGNED_OUT: 3, Problem.NO_CAPACITY: 4}
 WAIT_DEFAULT = '6h'
+YOGA_ADDRESS = 'http://127.0.0.1:3427'  # Colab-yoga's own, docs/integration.md there
 
 
 def _chinese() -> bool:
@@ -110,7 +113,7 @@ def _keep_words(keep: dict | None) -> str:
         case machine_files.Until(at=at):
             return tr('留到 %s', 'kept until %s') % time.strftime('%m-%d %H:%M', time.localtime(at))
         case machine_files.Hold():
-            return tr('一直留着，直到你释放', 'kept until you release it')
+            return tr('一直留着，直到你释放，最多 24 小时', 'kept until you release it, 24 hours at most')
     return ''
 
 
@@ -179,6 +182,12 @@ def cmd_login(args) -> dict:
                     print(tr('已经登录。要换账号：colab-llm login --switch', 'Already signed in. Another account: colab-llm login --switch'))
                     show_status(s)
                 return s
+        else:
+            with contextlib.suppress(AccountError):
+                running = [m['id'] for m in status()['machines'] if m['kept_by'] == 'colab-llm']
+                if running:
+                    raise Failed('machine_running', tr('这个账号上还有机器在跑，换了账号就管不到它了。先运行 colab-llm down：%s',
+                                                       'A machine still runs on this account and could not be managed from another. Run colab-llm down first: %s') % ', '.join(running))
         url = colab_account.begin_login()
         if args.json or not sys.stdin.isatty():
             if not args.json:
@@ -207,7 +216,7 @@ def _chosen_keep(args) -> machine_files.Keep | None:
         if args.stay:
             span = machine_files.parse_span(args.stay)
             if span > machine_files.LONGEST_S:
-                raise ValueError(tr('最长 7 天', 'at most 7 days'))
+                raise ValueError(tr('最长 24 小时', 'at most 24 hours'))
             return machine_files.Until(time.time() + span)
     except ValueError as err:
         raise Failed('usage', str(err), 2) from err
@@ -245,16 +254,24 @@ def cmd_up(args) -> dict:
               % (tr('沿用', 'use') if same else tr('租', 'rent'), args.gpu, size, slug))
         return {'ok': True, 'dry_run': True, 'model': slug, 'gpu': args.gpu, 'reuses': bool(same), 'download_gb': round(size, 1),
                 'script_bytes': len(code), 'balance': s['balance']}
-    if service.cmd_start(slug, args.gpu, machine_files.DEFAULT_IDLE_MIN, False, False, wait_s=wait_s, keep=keep):
-        raise Failed('start_failed', tr('没有启动成功，原因在上面的输出里。这次新租的机器已经释放。',
-                                        'It did not start; the output above says why. A machine rented for it has been released.'))
-    return cmd_connect(args)
+    failed = service.cmd_start(slug, args.gpu, machine_files.DEFAULT_IDLE_MIN, False, False, wait_s=wait_s, keep=keep)
+    there = [m for m in status()['machines'] if m['gpu'] == args.gpu and m['session']]
+    if failed:
+        raise Failed('start_failed', tr('没有启动成功，原因在上面的输出里。', 'It did not start; the output above says why. ')
+                     + (tr('机器还在计费：%s。不要了就运行 colab-llm down。', 'The machine still bills: %s. Run colab-llm down if you do not want it.')
+                        % ', '.join(m['id'] for m in there) if there else tr('没有机器在计费。', 'No machine is billing.')))
+    return _connection(there[0], args, spec['alias'])  # the keeper's note is up to a minute old
 
 
 def _one(machines: list[dict], wanted: str | None) -> dict:
-    found = [m for m in machines if wanted in (None, m['id'], m['session'])]
+    """The machine named, or without a name the only one that is colab-llm's own."""
+    found = [m for m in machines if (wanted in (m['id'], m['session']) if wanted else m['session'] and m['kept_by'] != 'colab-yoga')]
     if len(found) == 1:
         return found[0]
+    if not found and not wanted and machines:
+        raise Failed('not_ours', tr('账号上的机器不是 colab-llm 开的，没有动它：%s。要对它操作就写上编号。',
+                                    'The machines on this account were not started by colab-llm and were left alone: %s. Name one to act on it.')
+                     % ', '.join('%s (%s)' % (m['id'], m['kept_by'] or m['gpu']) for m in machines))
     if not found:
         raise Failed('no_machine', tr('没有这样的机器在跑。', 'No such machine is running.'))
     raise Failed('several_machines', tr('有好几台，请指明一台：', 'There are several, name one: ') + ', '.join(m['id'] for m in found), 2)
@@ -270,9 +287,10 @@ def cmd_down(args) -> dict:
     else:
         one = _one([_machine(m) for m in now.machines], args.machine)
         going = [m for m in now.machines if m.endpoint == one['id']]
-    left = service.release_machines(going)
+    service.release_machines(going)
     after = colab_account.snapshot()
-    left = [m.endpoint for m in after.machines if m.endpoint in left or m in going]
+    gone = {m.endpoint for m in going}
+    left = [m.endpoint for m in after.machines if m.endpoint in gone]
     if left:
         raise Failed('still_billing', tr('这些机器没有释放掉，还在计费：%s。再试一次，或到 colab.research.google.com 的「管理会话」里终止。',
                                          'Not released and still billing: %s. Try again, or end them under Manage sessions at colab.research.google.com.') % ', '.join(left))
@@ -294,10 +312,18 @@ def cmd_keep(args) -> dict:
 
 
 def cmd_connect(args) -> dict:
-    machines = [m for m in status()['machines'] if m['kept_by'] == 'colab-llm']
+    machines = sorted((m for m in status()['machines'] if m['kept_by']), key=lambda m: m['kept_by'] != 'colab-llm')
     if not machines:
-        raise Failed('no_machine', tr('没有 colab-llm 看管的机器。先运行 colab-llm up。', 'colab-llm keeps no machine. Run colab-llm up first.'))
-    m = machines[0]
+        raise Failed('no_machine', tr('没有正在看管的机器。先运行 colab-llm up。', 'No machine is being kept. Run colab-llm up first.'))
+    return _connection(machines[0], args)
+
+
+def _connection(m: dict, args, serves: str | None = None) -> dict:
+    """What to enter elsewhere to use this machine's model. serves: the model known to have just been loaded."""
+    if m['kept_by'] == 'colab-yoga':
+        m = {**m, 'address': YOGA_ADDRESS}
+    if serves:
+        m = {**m, 'model': serves, 'loaded': True}
     config = service._config()
     tailnet = 'http://%s:443/v1' % config['tailnet_fqdn'] if config['tailnet_fqdn'] else None
     out = {'ok': True, 'base_url': m['address'] + '/v1' if m['address'] else tailnet, 'tailnet_url': tailnet,
@@ -308,7 +334,7 @@ def cmd_connect(args) -> dict:
         print(tr('接口（OpenAI 兼容）', 'OpenAI-compatible API'))
         print('  base_url  %s' % out['base_url'])
         print(tr('  api_key   随便填，例如 local', '  api_key   anything, for example local'))
-        print('  model     %s' % (out['model'] or tr('（刚启动，一分钟后再看）', '(just started, ask again in a minute)')))
+        print('  model     %s' % (out['model'] or tr('（还不知道，一分钟后再看）', '(not known yet, ask again in a minute)')))
         if tailnet and tailnet != out['base_url']:
             print(tr('  其他设备（Tailscale） %s', '  other devices (Tailscale) %s') % tailnet)
         print(tr('聊天网页：', 'Chat page: ') + (out['base_url'] or '').removesuffix('/v1'))
@@ -381,10 +407,19 @@ def cmd_models(args) -> dict:
 
 # ─── The command line ────────────────────────────────────────────────────────
 
+class _Parser(argparse.ArgumentParser):
+    json = False
+
+    def error(self, message):
+        if self.json:
+            raise Failed('usage', '%s (%s --help)' % (message, self.prog), 2)
+        super().error(message)
+
+
 def parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument('--json', action='store_true', default=argparse.SUPPRESS, help=tr('给程序和 agent 看的输出', 'output for programs and agents'))
-    top = argparse.ArgumentParser(prog='colab-llm', parents=[common], description=tr(
+    top = _Parser(prog='colab-llm', parents=[common], description=tr(
         '在 Google Colab 的 GPU 上跑你自己的大模型。不带命令运行，会告诉你现在的状态和下一步。',
         'Your own LLM on a Google Colab GPU. Run without a command, it says what is going on and what to do next.'))
     top.set_defaults(run=cmd_status, watch=False, json=False)
@@ -444,7 +479,12 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     force_utf8()
     argv = sys.argv[1:] if argv is None else argv
-    args = parser().parse_args(argv)  # before anything slow: --help and typos answer at once
+    _Parser.json = '--json' in argv
+    try:
+        args = parser().parse_args(argv)  # before anything slow: --help and typos answer at once
+    except Failed as err:
+        print(json.dumps({'ok': False, 'code': err.code, 'error': str(err)}, ensure_ascii=False))
+        return err.exit_code
     if not colab_path.prefer_official_package() and service.CLI_PYTHON.exists() and Path(sys.executable).resolve() != service.CLI_PYTHON.resolve():
         try:
             return subprocess.run([str(service.CLI_PYTHON), '-X', 'utf8', str(Path(__file__).resolve()), *argv]).returncode
@@ -462,6 +502,9 @@ def main(argv: list[str] | None = None) -> int:
         code, out = 1, {'ok': False, 'code': 'failed', 'error': str(err)}
     except KeyboardInterrupt:
         code, out = 130, {'ok': False, 'code': 'interrupted', 'error': tr('已中断。', 'Interrupted.')}
+    except Exception as err:  # a bug: the whole of it for whoever reports it, and still an answer for a program
+        traceback.print_exc()
+        code, out = 1, {'ok': False, 'code': 'crashed', 'error': '%s: %s' % (type(err).__name__, err)}
     if args.json:
         print(json.dumps(out, ensure_ascii=False))
     elif code:

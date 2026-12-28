@@ -34,8 +34,8 @@ When the machine is released is the choice on file for it (machine_files: unused
 time, or by hand only), read again every minute; the idle minutes given on the command line are for a machine
 without one. Use is what the server's /slots shows: a request in progress, a token counter that moved, a new
 request stamp; Strata's /v1/status where its /slots carries no stamp. The beat reads them inside the VM; the way
-over the tailnet is taken only when a beat brings nothing. Until the server first answers, the idle minutes run
-from the start.
+over the tailnet is taken only when a beat brings nothing. While a model is being loaded onto it the
+machine counts as used. Until the server first answers, the idle minutes run from the start.
 
 Colab-yoga, when installed, serves the same runtime. The beat therefore also reads its status at
 http://127.0.0.1:7860/health inside the VM (2 s limit, failure ignored). A model download or VRAM load in
@@ -694,6 +694,8 @@ def main(argv: list[str]) -> int:
                 busy = prev_fp[0]
                 if active:
                     last_active = time.monotonic()
+            if machine_files.is_loading(endpoint, colab_service._pid_alive):
+                last_active = time.monotonic()
             # A server that cannot be read may be in use: its clock runs from the last reading, not the last use.
             unused = (time.monotonic() - (last_active if slots or not server_seen else max(last_read, last_active))) / 60
             idle = unused if server_seen else 0.0

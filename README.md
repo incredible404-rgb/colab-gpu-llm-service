@@ -44,9 +44,9 @@ colab-llm down         # 用完释放，停止计费
 | 一直留着，自己释放 | `colab-llm keep --hold` |
 | 看用掉了多少 | `colab-llm cost` |
 | 看模型服务的日志 | `colab-llm logs` |
-| 释放账号上的全部机器，包括在网页里开的 | `colab-llm down --all` |
+| 释放账号上的全部机器，包括在网页里和 Colab-yoga 开的 | `colab-llm down --all` |
 
-`--wait` 申请到机器的那一刻就开始计费。`keep` 的三个选项也能直接写在 `up` 后面。每台机器最多看管 24 小时，Colab 自己也可能更早收回。
+`--wait` 申请到机器的那一刻就开始计费。换模型会先删掉机器上原来的模型，再下载新的。不带 `--all` 的 `down` 只释放 `colab-llm` 自己开的机器。`keep` 的三个选项也能直接写在 `up` 后面。每台机器最多看管 24 小时，Colab 自己也可能更早收回。
 
 ## 模型
 
