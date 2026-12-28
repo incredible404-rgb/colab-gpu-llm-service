@@ -14,14 +14,11 @@ import sys
 import unittest
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parent
-REPO = SCRIPTS.parent
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+REPO = Path(__file__).resolve().parents[1]
 
-import archived_models  # noqa: E402
-import colab_kernel  # noqa: E402
-import colab_path  # noqa: E402
+import archived_models
+import colab_kernel
+import colab_path
 
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 

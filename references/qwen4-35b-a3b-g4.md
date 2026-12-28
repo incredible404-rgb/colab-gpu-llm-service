@@ -4,7 +4,7 @@
 
 | 项目 | 值 |
 |---|---|
-| slug / 生成脚本 | `qwen4-35b-a3b` / [`scripts/make_qwen4_35b_notebook.py`](../scripts/make_qwen4_35b_notebook.py) |
+| slug / 生成 Notebook | `qwen4-35b-a3b` / `python -X utf8 scripts/colab_kernel.py qwen4-35b-a3b` |
 | 笔记本 | [`notebooks/qwen4-35b-a3b-g4-colab.ipynb`](../notebooks/qwen4-35b-a3b-g4-colab.ipynb) |
 | Drive ID | `qwen4_35b_drive_id` / `QWEN4_35B_DRIVE_ID` |
 | CLI 启动 | `python -X utf8 scripts/colab_cli.py start qwen4-35b-a3b`（或 `launch qwen4-35b-a3b`） |

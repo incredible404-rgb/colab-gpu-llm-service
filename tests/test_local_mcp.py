@@ -9,9 +9,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import local_mcp as m
-import colab_cli as cli
+import colab_service as cli
 
 
 class LocalMcpLifecycleTests(unittest.TestCase):

@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import colab_cli
+import colab_service
 import colab_kernel as ck
 import secrets_config as sc
 import stdio_utf8
@@ -32,7 +32,7 @@ CFG = {
 
 def setUpModule():
     # Lifecycle integration has its own isolated tests; these offline suites must not stop the user's bridge.
-    patcher = mock.patch.object(colab_cli, 'local_mcp', return_value={'ok': True})
+    patcher = mock.patch.object(colab_service, 'local_mcp', return_value={'ok': True})
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
 
@@ -89,50 +89,49 @@ class PlaceholderTests(unittest.TestCase):
         config, _, _, _ = self._load(stored)
         self.assertEqual(config['webui_system_prompt'], 'Answer as <your friend> would.')
 
-    def test_start_exits_before_any_colab_call_on_example_secrets(self):
-        example = (ROOT / '.secrets.example.json').read_text(encoding='utf-8')
+    def test_start_exits_before_any_colab_call_on_half_filled_secrets(self):
+        example = json.dumps({**json.loads((ROOT / '.secrets.example.json').read_text(encoding='utf-8')), 'ts_client_id': 'id'})
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / '.secrets.json'
             path.write_text(example, encoding='utf-8')
             with mock.patch.object(sc, 'SECRETS_FILE', path), \
                     mock.patch.dict(os.environ, _clean_env(), clear=True), \
-                    mock.patch.object(colab_cli, 'colab', side_effect=AssertionError('colab must not run')), \
-                    mock.patch.object(colab_cli, 'usage', side_effect=AssertionError('usage must not run')), \
-                    mock.patch.object(colab_cli, '_ensure_session', side_effect=AssertionError('no allocation')):
+                    mock.patch.object(colab_service, 'usage', side_effect=AssertionError('usage must not run')), \
+                    mock.patch.object(colab_service, '_ensure_session', side_effect=AssertionError('no allocation')):
                 with self.assertRaises(SystemExit) as cm:
-                    colab_cli.cmd_start(SLUG, 'G4', 45, False, False)
+                    colab_service.cmd_start(SLUG, 'G4', 45, False, False)
                 with self.assertRaises(SystemExit):
-                    colab_cli.cmd_launch(SLUG, 'G4', 45)
+                    colab_service.cmd_launch(SLUG, 'G4', 45)
         msg = str(cm.exception)
-        self.assertIn('missing api_key, ts_client_id, ts_client_secret, tailnet_fqdn', msg)
+        self.assertIn('missing ts_client_secret, tailnet_fqdn', msg)
         self.assertIn('nothing was allocated', msg)
 
     def test_launch_ignores_unset_optional_placeholders(self):
         cell = 'KEY = "real"\nLOCAL = "<YOUR_LOCAL_TAILSCALE_IP>"\n'
-        with mock.patch.object(colab_cli, '_config', return_value={'tailnet_fqdn': 'q.ts.net', 'api_key': 'k'}), \
-                mock.patch.object(colab_cli, 'notebook_first_cell', return_value=cell), \
-                mock.patch.object(colab_cli, 'preflight'), \
-                mock.patch.object(colab_cli, 'usage', side_effect=RuntimeError('past the placeholder check')):
+        with mock.patch.object(colab_service, '_config', return_value={'tailnet_fqdn': 'q.ts.net', 'api_key': 'k'}), \
+                mock.patch.object(colab_service, 'notebook_first_cell', return_value=cell), \
+                mock.patch.object(colab_service, 'preflight'), \
+                mock.patch.object(colab_service, 'usage', side_effect=RuntimeError('past the placeholder check')):
             with self.assertRaises(RuntimeError):
-                colab_cli.cmd_launch(SLUG, 'G4', 45)
+                colab_service.cmd_launch(SLUG, 'G4', 45)
 
 
 class StartReleasesTests(unittest.TestCase):
     def _start(self, *, created, keep_on_fail=False, exec_error=None):
         stopped = []
-        with mock.patch.object(colab_cli, '_config', return_value={'tailnet_fqdn': 'q.ts.net', 'api_key': 'k'}), \
-                mock.patch.object(colab_cli, 'headless_setup', return_value='print(1)\n'), \
-                mock.patch.object(colab_cli, 'preflight'), \
-                mock.patch.object(colab_cli, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 0}), \
-                mock.patch.object(colab_cli, '_ensure_session', return_value=created), \
-                mock.patch.object(colab_cli, 'start_keepalive'), \
-                mock.patch.object(colab_cli, '_keepalive_running', return_value=False), \
-                mock.patch.object(colab_cli, 'stop_keepalive', side_effect=lambda s: self.daemons_stopped.append(s)), \
-                mock.patch.object(colab_cli, 'exec_stream', side_effect=exec_error), \
-                mock.patch.object(colab_cli, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+        with mock.patch.object(colab_service, '_config', return_value={'tailnet_fqdn': 'q.ts.net', 'api_key': 'k'}), \
+                mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
+                mock.patch.object(colab_service, 'preflight'), \
+                mock.patch.object(colab_service, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 0}), \
+                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, created)), \
+                mock.patch.object(colab_service, 'start_keepalive'), \
+                mock.patch.object(colab_service, '_keepalive_running', return_value=False), \
+                mock.patch.object(colab_service, 'stop_keepalive', side_effect=lambda s: self.daemons_stopped.append(s)), \
+                mock.patch.object(colab_service, 'exec_stream', side_effect=exec_error), \
+                mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
                 contextlib.redirect_stdout(io.StringIO()):
             try:
-                colab_cli.cmd_start(SLUG, 'G4', 45, False, keep_on_fail)
+                colab_service.cmd_start(SLUG, 'G4', 45, False, keep_on_fail)
             except BaseException as err:
                 return stopped, err
         return stopped, None
@@ -169,26 +168,16 @@ class StartReleasesTests(unittest.TestCase):
 
     def test_launch_releases_a_new_runtime_on_unexpected_error(self):
         stopped = []
-        with mock.patch.object(colab_cli, '_config', return_value={'tailnet_fqdn': 'q.ts.net', 'api_key': 'k'}), \
-                mock.patch.object(colab_cli, 'notebook_first_cell', return_value='print(1)\n'), \
-                mock.patch.object(colab_cli, 'preflight'), \
-                mock.patch.object(colab_cli, 'usage', return_value={'balance': 1.0, 'rate': 0.0, 'active': 0}), \
-                mock.patch.object(colab_cli, '_ensure_session', return_value=True), \
-                mock.patch.object(colab_cli, 'start_keepalive', side_effect=ValueError('boom')), \
-                mock.patch.object(colab_cli, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+        with mock.patch.object(colab_service, '_config', return_value={'tailnet_fqdn': 'q.ts.net', 'api_key': 'k'}), \
+                mock.patch.object(colab_service, 'notebook_first_cell', return_value='print(1)\n'), \
+                mock.patch.object(colab_service, 'preflight'), \
+                mock.patch.object(colab_service, 'usage', return_value={'balance': 1.0, 'rate': 0.0, 'active': 0}), \
+                mock.patch.object(colab_service, '_ensure_session', return_value=(SLUG, True)), \
+                mock.patch.object(colab_service, 'start_keepalive', side_effect=ValueError('boom')), \
+                mock.patch.object(colab_service, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(ValueError):
-                colab_cli.cmd_launch(SLUG, 'G4', 45)
-        self.assertEqual(stopped, [[SLUG]])
-
-    def test_failed_colab_new_cleans_up_what_it_may_have_allocated(self):
-        stopped = []
-        with mock.patch.object(colab_cli, 'sessions', return_value=[]), \
-                mock.patch.object(colab_cli, 'colab', side_effect=SystemExit('colab new failed')), \
-                mock.patch.object(colab_cli, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
-                contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(SystemExit):
-                colab_cli._ensure_session(SLUG, 'G4')
+                colab_service.cmd_launch(SLUG, 'G4', 45)
         self.assertEqual(stopped, [[SLUG]])
 
 
@@ -208,8 +197,8 @@ class Utf8Tests(unittest.TestCase):
         self.assertEqual(raw.getvalue().decode('utf-8').strip(), '\u4e2d\u6587 \U0001f680')
 
     def test_cli_entry_survives_a_legacy_console_code_page(self):
-        code = ('import sys; sys.path.insert(0, %r); import colab_cli; colab_cli.force_utf8(); print("\\u4e2d\\u6587")'
-                % str(Path(__file__).resolve().parent))
+        code = ('import sys; sys.path.insert(0, %r); import colab_service; colab_service.force_utf8(); print("\\u4e2d\\u6587")'
+                % str(ROOT / 'scripts'))
         env = {**os.environ, 'PYTHONIOENCODING': 'cp1252', 'PYTHONUTF8': '0'}
         proc = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True)
         self.assertEqual(proc.returncode, 0, proc.stderr.decode('utf-8', 'replace'))
@@ -217,34 +206,22 @@ class Utf8Tests(unittest.TestCase):
 
 
 class StopLeftoverTests(unittest.TestCase):
-    def _run(self, *, yoga, usages):
-        calls = []
-        usages = list(usages)
-        with tempfile.TemporaryDirectory() as td:
-            py, bridge = Path(td) / 'python.exe', Path(td) / 'bridge.py'
-            if yoga:
-                py.write_text('')
-                bridge.write_text('')
-            with mock.patch.object(colab_cli, 'YOGA_PY', py), mock.patch.object(colab_cli, 'YOGA_BRIDGE', bridge), \
-                    mock.patch.object(colab_cli, 'usage', side_effect=lambda: usages.pop(0)), \
-                    mock.patch.object(colab_cli.subprocess, 'run', side_effect=lambda argv, **kw: calls.append(argv)), \
-                    contextlib.redirect_stdout(io.StringIO()) as out:
-                result = colab_cli._release_leftovers({'active': 1, 'rate': 10.0})
-        return calls, result, out.getvalue()
+    def _run(self, usages):
+        """The browser only opens for what the official release left behind."""
+        calls, released, usages = [], [], list(usages)
+        with mock.patch.object(colab_service, 'session_endpoints', return_value=[('?', 'gpu-a'), ('easycolab', 'gpu-b')]), \
+                mock.patch.object(colab_service.colab_account, 'release', side_effect=lambda eps: released.extend(eps) or []), \
+                mock.patch.object(colab_service, 'usage', side_effect=lambda: usages.pop(0)), \
+                mock.patch.object(colab_service.subprocess, 'run', side_effect=lambda argv, **kw: calls.append(argv)), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            colab_service._release_leftovers({'active': 2, 'rate': 10.0})
+        self.assertEqual(released, ['gpu-a', 'gpu-b'])
+        return calls, out.getvalue()
 
-    def test_yoga_bridge_goes_first_and_no_browser_is_needed(self):
-        calls, result, _ = self._run(yoga=True, usages=[{'active': 0, 'rate': 0.0}])
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][1:2], ['-u'])
-        self.assertEqual(calls[0][-1], 'stop_all')
-        self.assertEqual(result['active'], 0)
-
-    def test_browser_fallback_only_when_the_bridge_is_absent_or_not_enough(self):
-        calls, _, _ = self._run(yoga=False, usages=[{'active': 0, 'rate': 0.0}])
-        self.assertEqual(len(calls), 1)
+    def test_the_browser_is_the_last_resort(self):
+        self.assertEqual(self._run([{'active': 0, 'rate': 0.0}])[0], [])
+        calls, out = self._run([{'active': 1, 'rate': 10.0}, {'active': 1, 'rate': 10.0}])
         self.assertTrue(calls[0][-2].endswith('colab_sync.py'))
-        calls, _, out = self._run(yoga=True, usages=[{'active': 1, 'rate': 10.0}, {'active': 1, 'rate': 10.0}])
-        self.assertEqual(len(calls), 2)
         self.assertIn('Manage sessions', out)
 
 

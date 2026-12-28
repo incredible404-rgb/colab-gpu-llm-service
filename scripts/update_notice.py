@@ -2,7 +2,8 @@
 
 It only tells: nothing is pulled or changed, since a clone may hold local edits (a model added to MODELS) and
 its scripts start paid GPUs. The line goes to stderr, so a command's stdout (often one JSON object an agent
-parses) is untouched. COLAB_UPDATE_CHECK=0 turns it off; a copy that is not a git clone with tags stays silent.
+parses) is untouched. COLAB_UPDATE_CHECK=0 turns it off; a copy that is neither installed nor a git clone with
+tags stays silent.
 """
 from __future__ import annotations
 
@@ -33,9 +34,22 @@ def newer_than(tag: str, current: str) -> bool:
     return a is not None and b is not None and a > b
 
 
+def installed_version() -> str:
+    """The version `uv tool install` put here; '' when this is not such an install."""
+    from importlib import metadata
+    try:
+        dist = metadata.distribution('colab-gpu-llm-service')
+    except metadata.PackageNotFoundError:
+        return ''
+    return dist.version if Path(str(dist.locate_file(''))).resolve() == REPO else ''
+
+
 def current_tag() -> str:
-    """The newest release tag this clone contains; '' when it is not a git clone or has no tags."""
+    """The installed version, or the newest release tag this clone contains; '' when there is neither."""
     import subprocess
+    version = installed_version()
+    if version:
+        return version
     try:
         done = subprocess.run(['git', 'describe', '--tags', '--abbrev=0'], cwd=REPO, capture_output=True,
                               text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_S)
@@ -185,6 +199,10 @@ def message(now: float | None = None) -> str:
                       'current': current, 'repo': repo_key, 'repo_stamp': stamp})
     if not newer_than(latest, current):
         return ''
+    if installed_version():
+        return ('[update] colab-llm %s is out (this is %s). Notes: %s/tag/%s\n'
+                '[update] To update, while no machine is running: uv tool upgrade colab-gpu-llm-service'
+                % (latest, current, RELEASES, latest))
     return ('[update] colab-gpu-llm-service %s is out (this clone has %s). Notes: %s/tag/%s\n'
             '[update] To update: git -C "%s" pull --ff-only, then python -X utf8 scripts/colab_kernel.py --all'
             % (latest, current, RELEASES, latest, REPO))
