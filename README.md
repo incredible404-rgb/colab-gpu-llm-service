@@ -1,14 +1,26 @@
-# colab-gpu-llm-service
+# colab-llm：在 Colab 上跑自己大模型的命令行工具（CLI）
 
 中文 | [English](README.en.md)
 
 [![CI](https://github.com/incredible404-rgb/colab-gpu-llm-service/actions/workflows/ci.yml/badge.svg)](https://github.com/incredible404-rgb/colab-gpu-llm-service/actions/workflows/ci.yml)
 
-在 Google Colab 租一张 96 GB 显存的 GPU，跑你自己选的大模型。整件事用一个命令 `colab-llm` 完成：登录、租机器、加载和换模型、看花费、决定留多久、释放。可以自己敲，也可以交给 agent。
+**从 1.5 起，这个项目就是一个命令：`colab-llm`。** 它在 Google Colab 租一张 96 GB 显存的 GPU，跑你选的大模型。登录、租机器、加载和换模型、看花费、决定留多久、释放，都在终端里完成。可以自己敲，也可以交给 agent。
+
+```console
+$ colab-llm up --wait --for 3h
+$ colab-llm
+余额 612.40 算力单元，每小时用 12.35，按现在的速度还能用 49.6 小时
+
+G4  gpu-g4-s-…
+  模型：Gemma-4-31B-it-ARA-Heretic-Q8_0（空闲 2 分钟）
+  地址：http://127.0.0.1:3428/v1
+  保留：留到 12-28 21:30；这台已用约 4.10
+$ colab-llm down
+```
 
 模型跑起来以后，在这台电脑上的地址固定是 `http://127.0.0.1:3428`。浏览器打开就能对话，`/v1` 是 OpenAI 兼容接口。以后换机器、换模型，地址不变。
 
-想要窗口和托盘图标，用 [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga)。它自带这里的模型清单，不用再装本项目。
+它没有窗口。想要窗口和托盘图标，用 [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga)。它自带这里的模型清单，不用再装本项目。
 
 ## 先看费用
 
@@ -45,6 +57,7 @@ colab-llm down         # 用完释放，停止计费
 | 看用掉了多少 | `colab-llm cost` |
 | 看模型服务的日志 | `colab-llm logs` |
 | 释放账号上的全部机器，包括在网页里和 Colab-yoga 开的 | `colab-llm down --all` |
+| 换账号、退出登录 | `colab-llm login --switch`、`colab-llm logout` |
 
 `--wait` 申请到机器的那一刻就开始计费。换模型会先删掉机器上原来的模型，再下载新的。不带 `--all` 的 `down` 只释放 `colab-llm` 自己开的机器。`keep` 的三个选项也能直接写在 `up` 后面。每台机器最多看管 24 小时，Colab 自己也可能更早收回。
 
@@ -86,10 +99,12 @@ git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git ~/.clau
 - 对话经 Google 自己的 Colab 通道传到你租的机器。这条通道每次放行 4 KB，所以字是一小批一小批出来的，内容不受影响。
 - 能租到哪些型号、有没有空位，由 Google 决定。G4 经常要等。
 - 云端机器释放后，上面的文件全部消失。
+- **账号要一直有算力余额。** [Colab 的规则](https://research.google.com/colaboratory/faq.html)里，免费用户不能绕开笔记本界面这样使用；付费余额用完后，会退回免费用户的规则。它还禁止用多个账号绕开限制。Google 可以随时限制或停用账号，用不用、怎么用由你判断。
+- `up --wait` 一次只发一个申请，被拒后隔至少 3 秒再问，Colab 说太频繁就放慢。Google 没有写明允许这样反复申请，介意就不要加 `--wait`：那样只在没有空位或断网时，一分钟内多试几次。
 
 ## 从旧命令换过来
 
-`python -X utf8 scripts/colab_cli.py start | status | stop` 等旧命令照常可用，和 `colab-llm` 管的是同一台机器。从克隆的仓库运行新命令：`python -X utf8 scripts/colab_llm.py ...`，要求已经用 uv 装了官方 Colab CLI（`uv tool install "google-colab-cli==0.8.0"`）。十二个 `make_*_notebook.py` 已删，改用 `python -X utf8 scripts/colab_kernel.py <模型名>`，参数不变。
+`python -X utf8 scripts/colab_cli.py start | status | stop` 等旧命令照常可用，和 `colab-llm` 管的是同一台机器。从克隆的仓库运行新命令：`python -X utf8 scripts/colab_llm.py ...`，缺官方 Colab CLI 时，它会打印该运行的安装命令。十二个 `make_*_notebook.py` 已删，改用 `python -X utf8 scripts/colab_kernel.py <模型名>`，参数不变。
 
 ## 更多
 

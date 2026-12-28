@@ -21,7 +21,7 @@ Python 3.12+ and the official `google-colab-cli`; everything else is standard li
 ```bash
 git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git
 cd colab-gpu-llm-service
-pip install "google-colab-cli==0.8.0"
+pip install .
 python -X utf8 -m unittest
 ```
 
@@ -67,7 +67,7 @@ Python 3.12+ 和官方的 `google-colab-cli`，其余都是标准库。
 ```bash
 git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git
 cd colab-gpu-llm-service
-pip install "google-colab-cli==0.8.0"
+pip install .
 python -X utf8 -m unittest
 ```
 

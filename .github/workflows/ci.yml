@@ -26,13 +26,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: python -m pip install "google-colab-cli==0.8.0"
+      - run: python -m pip install .
       # Offline unit tests: nothing here calls Google, Colab or Tailscale.
       - name: unittest
         run: python -X utf8 -m unittest
       # What a user installs: the wheel holds everything the command needs.
-      - name: install and run
+      - name: run what is installed
         run: |
-          python -m pip install .
           colab-llm --help
           colab-llm models --json

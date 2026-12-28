@@ -49,64 +49,6 @@ class PingClassifyTests(unittest.TestCase):
             'https://colab.research.google.com/tun/m/gpu-g4-s-example/keep-alive/')
 
 
-class OAuthPersistTests(unittest.TestCase):
-    """A refreshed token goes to the colab CLI's keyring entry (colab-cli >= 0.7.6), never to token.json."""
-
-    def setUp(self):
-        self.saved = {}
-        fake_keyring = types.SimpleNamespace(set_password=lambda *a: self.saved.__setitem__(a[:2], a[2]))
-        fake_auth = types.SimpleNamespace(KEYRING_SERVICE_NAME='google-colab-cli', KEYRING_USERNAME='oauth_token')
-        # CI has no google-auth; the daemon only needs Request from it here.
-        fake_requests = types.SimpleNamespace(Request=mock.Mock())
-        google = types.ModuleType('google')
-        google.auth = types.ModuleType('google.auth')
-        google.auth.transport = types.ModuleType('google.auth.transport')
-        google.auth.transport.requests = fake_requests
-        patcher = mock.patch.dict(sys.modules, {
-            'keyring': fake_keyring, 'colab_cli.auth': fake_auth, 'google': google, 'google.auth': google.auth,
-            'google.auth.transport': google.auth.transport, 'google.auth.transport.requests': fake_requests})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        home = tempfile.TemporaryDirectory()
-        self.addCleanup(home.cleanup)
-        self.home = Path(home.name)
-        home_patch = mock.patch.object(Path, 'home', return_value=self.home)
-        home_patch.start()
-        self.addCleanup(home_patch.stop)
-
-    def _client(self, expired=True):
-        creds = mock.Mock(refresh_token='r', expired=expired)
-        creds.to_json.return_value = '{"token": "fresh"}'
-        return types.SimpleNamespace(session=types.SimpleNamespace(credentials=creds)), creds
-
-    def test_refresh_saves_to_the_cli_keyring_entry_only(self):
-        client, creds = self._client()
-        ka.refresh_oauth(client, lambda msg: None)
-        creds.refresh.assert_called_once()
-        self.assertEqual(self.saved, {('google-colab-cli', 'oauth_token'): '{"token": "fresh"}'})
-        self.assertFalse((self.home / '.config/colab-cli/token.json').exists())
-
-    def test_unexpired_token_is_left_alone(self):
-        client, creds = self._client(expired=False)
-        ka.refresh_oauth(client, lambda msg: None)
-        creds.refresh.assert_not_called()
-        self.assertEqual(self.saved, {})
-
-    def test_a_failed_save_is_logged_and_the_daemon_goes_on(self):
-        client, creds = self._client(expired=False)
-        logs = []
-        with mock.patch.dict(sys.modules, {'colab_cli.auth': types.SimpleNamespace()}):  # 0.7.5: no KEYRING_*
-            self.assertTrue(ka.force_refresh_oauth(client, logs.append))
-        creds.refresh.assert_called_once()
-        self.assertTrue(any('not saved' in line for line in logs), logs)
-        self.assertEqual(self.saved, {})
-
-    def test_force_refresh_after_401_saves_too(self):
-        client, _ = self._client(expired=False)
-        self.assertTrue(ka.force_refresh_oauth(client, lambda msg: None))
-        self.assertIn(('google-colab-cli', 'oauth_token'), self.saved)
-
-
 class IdleTests(unittest.TestCase):
     def test_first_sample_starts_the_clock(self):
         active, fp = ka.inference_active([{'is_processing': False, 'n_past': 10}], None)
@@ -216,34 +158,29 @@ class RefreshEndpointTests(unittest.TestCase):
         store.get.return_value = local
         client = mock.Mock()
         client.list_assignments.return_value = [
-            types.SimpleNamespace(endpoint=ep, runtime_proxy_info=types.SimpleNamespace(token=tok, url=url))
+            types.SimpleNamespace(endpoint=ep, runtime_proxy_info=types.SimpleNamespace(token=tok, url=url, expires_at=object))  # differs each time
             for ep, tok, url in endpoints]
         return types.SimpleNamespace(store=store, client=client)
-
-    @staticmethod
-    def _apply(local, info):
-        local.token, local.url = info.token, info.url
-        local.token_expires_at = object()  # the real helper stamps now()+ttl, so it differs on every call
 
     def test_unchanged_proxy_info_does_not_rewrite_sessions_json(self):
         local = types.SimpleNamespace(endpoint='ep', token='t1', url='u1', token_expires_at=None)
         state = self._state(local, [('ep', 't1', 'u1')])
-        self.assertEqual(ka.refresh_endpoint(state, 's', 'ep', self._apply), 'ep')
+        self.assertEqual(ka.refresh_endpoint(state, 's', 'ep'), 'ep')
         state.store.add.assert_not_called()
 
     def test_new_token_or_url_is_persisted(self):
         for tok, url in (('t2', 'u1'), ('t1', 'u2')):
             local = types.SimpleNamespace(endpoint='ep', token='t1', url='u1', token_expires_at=None)
             state = self._state(local, [('ep', tok, url)])
-            self.assertEqual(ka.refresh_endpoint(state, 's', 'ep', self._apply), 'ep')
+            self.assertEqual(ka.refresh_endpoint(state, 's', 'ep'), 'ep')
             state.store.add.assert_called_once_with(local)
             self.assertEqual((local.token, local.url), (tok, url))
 
     def test_gone_assignment_and_missing_local_session(self):
         local = types.SimpleNamespace(endpoint='ep', token='t', url='u', token_expires_at=None)
-        self.assertIsNone(ka.refresh_endpoint(self._state(local, [('other', 't', 'u')]), 's', 'ep', self._apply))
+        self.assertIsNone(ka.refresh_endpoint(self._state(local, [('other', 't', 'u')]), 's', 'ep'))
         state = self._state(None, [('cur', 't', 'u')])
-        self.assertEqual(ka.refresh_endpoint(state, 's', 'cur', self._apply), 'cur')
+        self.assertEqual(ka.refresh_endpoint(state, 's', 'cur'), 'cur')
         state.store.add.assert_not_called()
 
 
@@ -268,7 +205,7 @@ class DaemonLoopTests(unittest.TestCase):
         client.session.get.return_value = types.SimpleNamespace(status_code=200)
         client.get_consumption_user_info.return_value = types.SimpleNamespace(consumption_rate_hourly=12.0, assignments_count=1)
         client.list_assignments.return_value = [
-            types.SimpleNamespace(endpoint='ep', runtime_proxy_info=types.SimpleNamespace(token='t', url='u'))]
+            types.SimpleNamespace(endpoint='ep', runtime_proxy_info=types.SimpleNamespace(token='t', url='u', expires_at=object))]
         fake_state = types.SimpleNamespace(store=store, client=client, get_session=lambda name, **kw: local)
         clock = {'now': 1000.0}
         sleeps = []
@@ -290,10 +227,6 @@ class DaemonLoopTests(unittest.TestCase):
         beats = []
         stops = [] if stops is None else stops
 
-        def apply_proxy(local_, info):
-            local_.token, local_.url = info.token, info.url
-            local_.token_expires_at = object()
-
         # main() loads the config through secrets_config; point that at a scratch .secrets.json (or none).
         secrets_file = home / 'repo/.secrets.json'
         if secrets_json is not None:
@@ -304,7 +237,7 @@ class DaemonLoopTests(unittest.TestCase):
         with mock.patch.object(ka.secrets_config, 'SECRETS_FILE', secrets_file), \
              mock.patch('pathlib.Path.home', return_value=home), \
              mock.patch.dict(os.environ, env), \
-             mock.patch.object(ka, '_import_colab', return_value=(Exception, lambda: fake_state, apply_proxy, None)), \
+             mock.patch.object(ka, 'connect', return_value=fake_state), \
              mock.patch.object(ka, 'kernel_beat', side_effect=lambda s, f: beats.append(clock['now']) or (
                  beat_fn(len(beats)) if beat_fn else (True, 'rc0'))), \
              mock.patch.object(ka.colab_account, 'release', side_effect=lambda eps: stops.append(eps) or (eps if release_fails else [])), \
