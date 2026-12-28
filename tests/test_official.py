@@ -1,6 +1,6 @@
 """What this project and Colab-yoga use of google-colab-cli beyond its commands, checked against the installed
 release. None of it is promised to stay: when a new release fails here, scripts/colab_account.py is what to change
-first. .github/workflows/upstream.yml runs this against the newest release every week."""
+first. Run this by hand with a newer release installed before moving the pin."""
 import inspect
 import os
 import subprocess
