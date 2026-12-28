@@ -86,6 +86,12 @@ class RentTests(HomeCase):
             self.assertEqual(service._ensure_session('m', 'G4'), ('m', 'gpu-g4-2', True))
         self.assertTrue(notes.load_use('gpu-g4-2'))
 
+    def test_ctrl_c_while_waiting_is_an_interruption(self):
+        self.colab.answers = [503]
+        with mock.patch.object(service, '_told_waiting', side_effect=KeyboardInterrupt):
+            code, answer = self.run_cli('up', 'gemma4-31b', '--wait')
+        self.assertEqual((code, answer['code'], self.colab.machines), (130, 'interrupted', {}))
+
     def test_one_that_could_not_be_given_back_is_ours_to_release(self):
         def elsewhere():
             self.colab.machines['x'] = 'gpu-g4-other'

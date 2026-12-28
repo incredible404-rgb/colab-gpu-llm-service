@@ -100,7 +100,7 @@ git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git ~/.clau
 - 能租到哪些型号、有没有空位，由 Google 决定。G4 经常要等。
 - 云端机器释放后，上面的文件全部消失。
 - **账号要一直有算力余额。** [Colab 的规则](https://research.google.com/colaboratory/faq.html)里，免费用户不能绕开笔记本界面这样使用；付费余额用完后，会退回免费用户的规则。它还禁止用多个账号绕开限制。Google 可以随时限制或停用账号，用不用、怎么用由你判断。
-- `up --wait` 一次只发一个申请，被拒后隔至少 3 秒再问，Colab 说太频繁就放慢。Google 没有写明允许这样反复申请，介意就不要加 `--wait`。
+- `up --wait` 一次只发一个申请，被拒后隔至少 3 秒再问，Colab 说太频繁就放慢。Google 没有写明允许这样反复申请，介意就不要加 `--wait`：那样只在没有空位或断网时，一分钟内多试几次。
 
 ## 从旧命令换过来
 

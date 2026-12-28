@@ -695,6 +695,7 @@ def _find_or_rent(slug: str, gpu: str, wait_s: float) -> tuple[str, str, bool]:
                          'nothing was rented. See `colab-llm status`; `colab-llm down <id>` releases one' % (
                              gpu.upper(), ', '.join(m.name or m.endpoint for m in there)))
     print('[colab_cli] asking Colab for a %s' % gpu.upper(), flush=True)
+    ours = ''
     try:
         ours = colab_account.rent(gpu.upper(), slug, **({'wait_s': wait_s} if wait_s else colab_account.BRIEFLY), told=_told_waiting).endpoint
     except colab_account.AccountError as err:

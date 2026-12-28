@@ -50,8 +50,6 @@ WAIT_EVERY_S = 3.0  # at least this from one request to the next, for refusals t
 WAIT_REQUEST_S = 45  # a request that hangs longer is asked again, and found if it did get a machine
 WAIT_SLOWEST_S = 120.0  # as far as "too many requests" stretches the pause
 WAIT_RETRY_AFTER_MAX_S = 600.0
-# Without waiting for hours: a few requests, for a machine that is missing only at this moment.
-BRIEFLY = {'wait_s': 70, 'every_s': 15.0}
 
 
 class Problem(str, Enum):
@@ -69,6 +67,12 @@ class Problem(str, Enum):
     ELSEWHERE = 'machine_elsewhere'
     STOPPED = 'stopped'
     COLAB = 'colab_error'
+
+
+PASSING = (Problem.NO_CAPACITY, Problem.NOT_NOW, Problem.TOO_FAST, Problem.OFFLINE)  # asking again later may help
+# rent() for someone who did not ask to wait: a few requests over a minute, for a machine missing only at this moment.
+# Told no for other reasons, it does not ask twice.
+BRIEFLY = {'wait_s': 70, 'every_s': 15.0, 'again': (Problem.NO_CAPACITY, Problem.OFFLINE)}
 
 
 class AccountError(Exception):
@@ -381,12 +385,13 @@ def session_for(name: str, gpu: str, answer, high_ram: bool = False):
 
 
 def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, next_s, why: None,
-         cancel: threading.Event | None = None, counts=None, ignore: tuple[str, ...] = (), every_s: float = WAIT_EVERY_S):
+         cancel: threading.Event | None = None, counts=None, ignore: tuple[str, ...] = (), every_s: float = WAIT_EVERY_S,
+         again: tuple[Problem, ...] = PASSING):
     """A new machine as a saved session. With wait_s, asks until there is one or that time is over.
 
     Every request names the same notebook, so one whose answer got lost is found by the next instead of being
     followed by a second machine. However it ends without one, it first looks whether there is one after all.
-    From one request to the next it lets every_s pass at least.
+    From one request to the next it lets every_s pass at least; it asks again after the refusals in `again` alone.
     A machine for which counts(machine) holds (by default one of the same type), unless its endpoint is in
     `ignore`, ends it with ELSEWHERE: one was asked for, not two.
     Setting `cancel` ends it with STOPPED; when Colab said yes at that moment the machine is returned, and it is
@@ -457,8 +462,7 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
                     continue
                 lost = err.problem is Problem.OFFLINE
                 now = time.monotonic()
-                if (err.problem not in (Problem.NO_CAPACITY, Problem.NOT_NOW, Problem.TOO_FAST, Problem.OFFLINE)
-                        or now - start >= wait_s):
+                if err.problem not in again:
                     return end(err.problem, err.detail)
                 pause = max(0.0, every - (now - asked))
                 if err.problem is Problem.TOO_FAST:
@@ -466,6 +470,8 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
                     after = str(headers.get('Retry-After', ''))
                     every = min(every * 2, WAIT_SLOWEST_S)
                     pause = min(max(every, float(after) if after.isdigit() else 0.0), WAIT_RETRY_AFTER_MAX_S)
+                if now - start + pause >= wait_s:
+                    return end(err.problem, err.detail)
                 told(attempt, now - start, pause, err.problem)
                 cancel.wait(pause) if cancel else time.sleep(pause)
                 other = there()  # before every request: another program may have got one meanwhile

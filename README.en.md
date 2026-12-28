@@ -102,7 +102,7 @@ None are needed. To reach the model from a phone or another computer, or to set 
 - Which GPUs you can rent, and whether one is free, is up to Google. A G4 often takes waiting.
 - Everything on the machine is gone once it is released.
 - **Keep a positive compute unit balance.** Under [Colab's rules](https://research.google.com/colaboratory/faq.html), free users may not bypass the notebook interface the way this does, and a paid account whose balance is used up falls back to the rules for free users. Using several accounts to get around limits is not allowed either. Google can restrict or close an account at any time; whether and how to use this is your decision.
-- `up --wait` sends one request at a time, at least 3 seconds after the last refusal, and slows down when Colab says it asks too often. Google does not say that asking repeatedly like this is allowed. If that worries you, leave `--wait` out.
+- `up --wait` sends one request at a time, at least 3 seconds after the last refusal, and slows down when Colab says it asks too often. Google does not say that asking repeatedly like this is allowed. If that worries you, leave `--wait` out: it then only tries a few times within a minute, when there is no free machine or the network fails.
 
 ## Coming from the earlier commands
 
