@@ -45,7 +45,7 @@
 | `colab CLI is not authorized ...` | 没授权，或令牌失效（脚本关闭了 stdin，所以立刻报错而不是卡住）。把报错里的链接交给本人，按 `SKILL.md` 第 0 节“首次授权”做（做法 A 或 B）；agent 不要自己等输入 |
 | `preflight failed, nothing was allocated` | 开卡前的本地预检没过，按列出的条目逐项修（CLI 的 `pythonw.exe`、本机 Tailscale 在线、Tailscale OAuth 凭据）；确认无碍再加 `--skip-preflight` |
 | 固定地址返回 `403 Cross-origin request not allowed (see --cors-origins)` | llama.cpp b12973 开着 `--ui-mcp-proxy` 时默认只认 localhost。内核已把 `http://<service>:443` 与 `https://<service>` 写进 `--cors-origins`；旧 runners 重跑 `colab_kernel.py --runners-only` 后重新唤醒并加载。换用别的域名时把它的完整来源（含非默认端口）也加进去 |
-| `Refused to export Colab-yoga runners` | `colab_kernel.py` 导出 runners 前发现必填四项里有空值或 `<YOUR_...>` 占位符，报错里列出了字段名；补齐后重跑 `colab_kernel.py --runners-only` |
+| `Refused to export Colab-yoga runners` | Tailscale 三项（`ts_client_id`、`ts_client_secret`、`tailnet_fqdn`）只填了一部分，报错里列出了缺的；补齐，或三项都留空（不用 Tailscale），再重跑 `colab_kernel.py --runners-only` |
 | 终端报 `UnicodeEncodeError` | 控制台编码不是 UTF-8。统一用 `python -X utf8 scripts/...` 运行（入口也已强制 UTF-8，只有旧版脚本才会在这里失败）。`start` 在分配之后遇到任何异常都会释放本次创建的实例，仍要 `status` 核验 |
 | `Colab-yoga not found at ...` | 未装可选的 Colab-yoga：从其仓库安装，或设 `COLAB_YOGA_DIR` 指向现有安装；核心命令不受影响 |
 | Colab-yoga 看不到本仓库的模型，输出里有 `skipped exporting runners` | `LOCALAPPDATA` 与 `COLAB_YOGA_DIR` 都没设且默认安装目录不存在；按 `SKILL.md` 第 4 节“runners 固定三步”重做，并确认出现 `Exported Colab-yoga runners to:` |

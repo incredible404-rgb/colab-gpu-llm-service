@@ -185,6 +185,8 @@ A successful `start` prints `[colab_cli] start OK in <seconds>s`; afterwards `ht
 
 ### `.secrets.json` fields
 
+**None is needed to load models from Colab-yoga**: the boot scripts `--runners-only` exports then leave Tailscale out, and the console reaches the model by its own local address. Fill in `ts_client_id`, `ts_client_secret` and `tailnet_fqdn`, all three or none, to reach it from a phone or another PC.
+
 The first four are required by `start`; a missing one (or one that is still a `<YOUR_...>` placeholder from the example file) fails fast, before any GPU is allocated, with `missing ... in .secrets.json / environment`.
 
 | Field | Meaning |

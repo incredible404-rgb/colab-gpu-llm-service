@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
-SECRETS_FILE = ROOT_DIR / '.secrets.json'
+# COLAB_LLM_SECRETS: for a copy of these scripts that is replaced whole, as the one Colab-yoga carries.
+SECRETS_FILE = Path(os.environ.get('COLAB_LLM_SECRETS') or ROOT_DIR / '.secrets.json')
 # Sanitized builds are committed in notebooks/. A private build carries real keys, so by default it goes to the
 # git-ignored notebooks/private/ instead of overwriting the tracked file of the same name (which would block
 # `git pull` in a skill directory that is itself a clone).
@@ -25,6 +26,9 @@ _PLACEHOLDER_RE = re.compile(r'<\s*YOUR[_\s-]|^\s*<[^<>]*>\s*$', re.IGNORECASE)
 
 # The four values `start` cannot run without; everything else is optional.
 REQUIRED = ('api_key', 'ts_client_id', 'ts_client_secret', 'tailnet_fqdn')
+# The three that put a runtime on a tailnet. The runners Colab-yoga loads do without them: the console has a
+# way of its own to the model, and a tailnet is only for other devices.
+TAILNET = ('ts_client_id', 'ts_client_secret', 'tailnet_fqdn')
 
 
 def is_placeholder(value):
@@ -136,6 +140,20 @@ def optional_setting(key, env_name=None):
 def missing_required(sources):
     """Required fields that resolved to a placeholder, i.e. were never really configured."""
     return [f for f in REQUIRED if sources.get(f, 'placeholder') == 'placeholder']
+
+
+def runner_config(config):
+    """(config for the runners, fields that are missing). All of TAILNET or none of it: with some, a value was
+    forgotten, and the runtime would come up without the address its owner expects."""
+    unset = [f for f in TAILNET if is_placeholder(config.get(f))]
+    if unset and len(unset) < len(TAILNET):
+        return config, unset
+    out = dict(config)
+    if unset:
+        out.update(dict.fromkeys(TAILNET, ''))
+    if is_placeholder(config.get('api_key')):
+        out['api_key'] = 'local'  # nothing asks for it: the server listens on the runtime's own loopback
+    return out, []
 
 
 def report(config, sanitized, sources):

@@ -1,4 +1,5 @@
 """Colab-yoga integration: install discovery, legacy `easycolab` alias, runners export (no network, no Colab)."""
+import ast
 import contextlib
 import io
 import json
@@ -11,6 +12,7 @@ from unittest import mock
 
 import colab_cli
 import colab_kernel as ck
+import secrets_config
 
 CFG = {
     'tailnet_fqdn': 'qwen.example.ts.net',
@@ -212,10 +214,32 @@ class ZeroConfigExportTests(unittest.TestCase):
         self.assertTrue(Path(bridge['script']).is_file())
         self.assertIn('Exported Colab-yoga runners to:', out)
 
-    def test_placeholders_create_nothing(self):
-        result, _ = self._export({**CFG, 'api_key': '<YOUR_LLAMA_API_KEY>'})
-        self.assertFalse(result)
+    def test_half_the_tailscale_values_create_nothing(self):
+        for field in ck.TAILNET:
+            result, _ = self._export({**CFG, field: '<YOUR_VALUE>'})
+            self.assertFalse(result, field)
         self.assertFalse((self.local / 'Colab-yoga').exists())
+
+    def test_without_any_setting_the_runners_leave_tailscale_out(self):
+        with mock.patch.object(secrets_config, 'SECRETS_FILE', self.local / 'none'), \
+                mock.patch.dict(os.environ, {f[0]: '' for f in ck.FIELDS.values()}):
+            result, _ = self._export(ck.load_config([])[0])
+        self.assertTrue(result)
+        runners = json.loads((self.local / 'Colab-yoga' / 'colab_kernel_runners.json').read_text(encoding='utf-8'))
+        self.assertEqual(list(runners), list(ck.MODELS))
+        for slug, runner in runners.items():
+            code = runner['code']
+            ast.parse(code)
+            self.assertNotIn('<YOUR', code, slug)
+            for line in ('TS_CLIENT_ID = ""', 'TS_CLIENT_SECRET = ""', 'SERVICE_FQDN = ""  #', 'LOCAL_MCP_IP = ""  #'):
+                self.assertIn('\n' + line, code, slug)
+            # What it starts without a tailnet: nothing is submitted, and no origin but its own is let in.
+            scope = {'SERVICE_FQDN': '', 'prepare_tailscale': None, 'bg_executor': mock.Mock()}
+            line = next(li for li in code.splitlines() if li.startswith('fut_ts = '))
+            exec(line, scope)
+            self.assertIsNone(scope['bg_executor'].submit.call_args.args[0]())
+            if runner['engine'] == 'llamacpp':
+                self.assertIn("if SERVICE_FQDN else []),", next(li for li in code.splitlines() if "'--cors-origins'" in li))
 
     def test_stale_copies_in_the_install_dir_and_app_dir_are_refreshed(self):
         programs = self.local / 'Programs' / 'Colab-yoga'
