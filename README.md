@@ -7,7 +7,7 @@
 整套服务可复现、私有、花费可控。单一统一内核（`scripts/colab_kernel.py`）同时驱动**两条并存轨道**：
 
 - **主力轨道（无头 Colab CLI + 30 秒内核心跳）** — `colab_cli.py` + `colab_keepalive.py` 无需打开浏览器标签页即可分配 G4 并运行内核启动代码，通过每 30 秒一次的 `colab exec` 内核心跳（移植自 Wakeloom 本地模式）跨过 Colab CLI 的 21–35 分钟闲置回收窗口，并在连续闲置 45 分钟后自动释放实例。
-- **后备轨道（浏览器 Notebook 同步 + 零 OAuth `/tun/m` 算力计费与强杀开关）** — `make_*_notebook.py --sync-colab --run-cell1`、`colab_sync.py` 与 `colab_meter.py` 在已登录的 Edge 标签页内（`BrowserMCP → Playwriter → playwright-cli`）驱动同一份 Notebook，提供交互式 WebUI / LoRA / 模型热切换控制台、运行归档的多模型 Notebook、核对双轨 CU 账单，并在 `colab_cli.py stop --all` 移交时强制清理无名 `[?]` 幽灵会话。
+- **后备轨道（浏览器 Notebook 同步 + 零 OAuth `/tun/m` 算力计费与强杀开关）** — `make_*_notebook.py --sync-colab --run-cell1`、`colab_sync.py` 与 `colab_meter.py` 在已登录的浏览器会话中驱动同一份 Notebook，提供交互式 WebUI / LoRA / 模型热切换控制台、运行归档的多模型 Notebook、核对双轨 CU 账单，并在 `colab_cli.py stop --all` 移交时强制清理无名 `[?]` 幽灵会话。
 
 Colab 运行时是一次性的，每次新会话都会清空 `/content`，因此下文的全部设计都围绕两件事展开：**快速、确定性的冷启动**，以及**绝不为没在使用的 GPU 付一分钱**。
 
@@ -36,9 +36,9 @@ flowchart LR
             KA["colab_keepalive.py<br/>30s 内核心跳 · 60s TFE ping<br/>45 分钟 /slots 闲置自动关停"]
             CLI --> KA
         end
-        subgraph FB["后备轨道：已登录 Edge（__ANY__ 标签页）"]
+        subgraph FB["后备轨道：已登录浏览器（__ANY__ 标签页）"]
             NB["make_*_notebook.py<br/>--sync-colab --run-cell1"]
-            SY["colab_sync.py<br/>BrowserMCP → Playwriter → PW"]
+            SY["colab_sync.py<br/>configured bridge or extension"]
             ME["colab_meter.py<br/>双轨账单 · unassign 强杀"]
         end
         CLI -. "残留无名 [?] 会话时回退" .-> SY
@@ -98,12 +98,12 @@ python -X utf8 scripts/colab_cli.py stop   --all          # 释放全部实例�
 在以下场景下，可随时使用浏览器工作流作为后备：
 1. 需要交互式 Cell 1 控制台（一键切换 LoRA、网页停止按钮）或 Cell 2 **不释放 G4 VM 的实例内模型热切换**；
 2. 运行已归档模型（`qwen35-122b`、`nemotron-120b` 等，声明在 `scripts/archived_models.py`，用最新内核按名生成）；
-3. CLI OAuth 令牌过期或未配置，希望直接在已登录的 Edge 标签页内（`BrowserMCP → Playwriter → playwright-cli`）零 OAuth 操作；
+3. CLI OAuth 令牌过期或未配置，希望直接在已登录的浏览器会话中零 OAuth 操作；
 4. 需要打印双轨 CU 账单，或清扫 CLI 无法按名称寻址的 `[?]` 幽灵会话。
 
 Colab 官方网页前端通过 `/tun/m/*` 接口通信。本轨道脚本直接在已登录的 `colab.research.google.com` 标签页上下文内调用这些接口，因此不需要额外的 OAuth 客户端或 API Key。
 
-浏览器驱动本身是可选的，仓库不自带，需要时再装：Playwriter（`npm install -g playwriter`，再给 Edge 装它在 Chrome Web Store 的扩展）或 `@playwright/cli`（`npm install -g @playwright/cli`），都要求 Node.js 和已登录 Google 的 Edge；也可以自备 BrowserMCP 桥脚本，路径写进环境变量 `COLAB_BROWSERMCP_BRIDGE` 或 `.secrets.json` 的 `browsermcp_bridge`。没装驱动不影响主力轨道；要紧急停机时先用 Colab-yoga bridge 或 Colab 网页，不必等浏览器驱动。
+浏览器后备轨道需要 Node.js 和已登录 Google 的自动化会话。可在 `COLAB_BROWSERMCP_BRIDGE` 或 `.secrets.json` 的 `browsermcp_bridge` 配置支持 `--stdin` 与命名会话的兼容桥。配置后全程只用该桥。回执不明时先在 Drive 或账户核对结果。未配置时可用 Playwriter 或 Playwright 扩展。官方 CLI 可独立运行。
 
 ```bash
 python -X utf8 scripts/colab_meter.py status
@@ -148,7 +148,7 @@ python -X utf8 scripts/colab_sync.py --release-all          # 强杀全部活动
 | 首次 OAuth 授权 | 由**本人在自己的终端**跑 `colab sessions`，打开它打印的链接授权，把授权码粘回终端（它用 `input()` 等输入；本仓库脚本调用 `colab` 时关闭了 stdin，未授权会立即一行报错并带出授权链接，不会卡住）。或用 Colab-yoga 的 bridge 两步：`runtime\python.exe -u bridge\colab_yoga_bridge.py auth_url`（Git Bash 里写 `"$LOCALAPPDATA/Programs/Colab-yoga/runtime/python.exe" -u "$LOCALAPPDATA/Programs/Colab-yoga/bridge/colab_yoga_bridge.py" auth_url`）取链接，授权后 `... auth_code <授权码>`。两边共用系统凭据库（Windows 凭据管理器 / macOS 钥匙串）里 colab CLI 的同一条令牌；0.7.5 留下的 `token.json` 首次使用时自动迁入并删除 |
 | Tailscale | 本机客户端 ≥ 1.78 并已登录；tailnet 里建好 `svc:qwen` Service、`tag:colab` 标签与 OAuth 客户端，并在 DNS 设置里开启 **MagicDNS** 与 **HTTPS Certificates**，步骤见 [`references/tailscale-serve.md`](references/tailscale-serve.md) |
 | 可选：Colab-yoga | Windows 托盘 / macOS 菜单栏 GPU 管理台（[Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga)，只管 LLM 服务，不含视频/生图/ComfyUI），装到 `%LOCALAPPDATA%\Programs\Colab-yoga`（macOS：`~/Library/Application Support/Programs/Colab-yoga`）或免安装版解压到任意目录后，与本仓库共用同一台 G4（runners 自动写入 `%LOCALAPPDATA%\Colab-yoga` 或 `~/Library/Application Support/Colab-yoga`，零配置衔接）；不装不影响任何核心命令 |
-| 可选：后备轨道 | Node.js，以及已登录 Google 账号的 Edge，加一个浏览器驱动：Playwriter（`npm install -g playwriter` + 其 Edge 扩展）或 `@playwright/cli`（`npm install -g @playwright/cli`），或自备 BrowserMCP 桥（`COLAB_BROWSERMCP_BRIDGE`） |
+| 可选：后备轨道 | Node.js，以及已登录 Google 的浏览器，加一个浏览器驱动：Playwriter（`npm install -g playwriter` + 其 Edge 扩展）或 `@playwright/cli`（`npm install -g @playwright/cli`），或自备 BrowserMCP 桥（`COLAB_BROWSERMCP_BRIDGE`） |
 
 **费用：** G4 实测约 **10 CU/小时**（2026-11-07 两次开机均为 `rate 10.05 CU/h`；以 Colab 页面和 `colab_cli.py status` 的当日值为准）。冷启动实测 2～2.5 分钟，大权重更久，这段同样计费；用 2 小时约 20～25 CU。保活进程 45 分钟无推理流量自动停机。
 
@@ -199,8 +199,8 @@ python -X utf8 scripts/colab_cli.py stop --all  # 用完立即释放，核验末
 | `*_drive_id`（每个现役模型一项） | 可选。该模型 Notebook 在你 Google Drive 里的文件 ID，仅 `--sync-colab` 需要；`colab_kernel.py` 生成时会从本机 Drive 客户端数据库自动解析并回填。Qwen4 的键名为 `qwen4_35b_drive_id`，也可使用环境变量 `QWEN4_35B_DRIVE_ID` |
 | `webui_system_prompt` | 可选。写进 WebUI 配置的默认系统提示，默认为空（不设）。写成 `file:<路径>` 则从该文件读取（支持 `~`），长提示不必塞进 JSON |
 | `notebooks_dir` | 可选。生成私有 Notebook 后额外镜像到的 Drive “Colab Notebooks”目录，默认不镜像 |
-| `magpie_provider` | 可选。`--sync-magpie` 要同步的 Magpie provider 的 id；未设时 `--sync-magpie` 跳过并提示 |
-| `browsermcp_bridge` | 可选。BrowserMCP 桥脚本路径，后备轨道的第一档驱动；不设则直接用 Playwriter / playwright-cli |
+| `magpie_provider` | 可选（旧配置兼容保留）。推荐直接安装 [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) 自带的原生动态插件 `plugins/magpie-colab-yoga`，由 Magpie 自己探测当前已加载模型（未加载时为 0 个），不再改写 `providers.json` |
+| `browsermcp_bridge` | 可选。配置后只用该兼容桥，Notebook 同步需要支持命名会话。`--run-cell1` 重新读取 Drive 核对内容后才运行。页面没有执行计数器时拒绝启动。内核和执行次数未确认则保留会话至空闲超时，请立即用 `--status` 核实计费实例，勿重复点击。未配置时使用 Playwriter 或 playwright-cli。 |
 
 示例文件里的 `<YOUR_...>` 是占位符，不是可用值；可选字段（`service_name` 及之后）不在示例文件里，需要时手动加键，写成 `""` 等同于没填。每个字段也可通过环境变量传入：`LLAMA_API_KEY`、`TS_CLIENT_ID`、`TS_CLIENT_SECRET`、`TAILNET_FQDN`、`LOCAL_TAILSCALE_IP`，以及 `G4HUIHUI_DRIVE_ID`、`GEMMA31B_DRIVE_ID`、`RVN27B_DRIVE_ID`、`GLM53_DRIVE_ID`、`WEBUI_SYSTEM_PROMPT`、`COLAB_NOTEBOOKS_DIR`、`MAGPIE_PROVIDER`、`COLAB_BROWSERMCP_BRIDGE`。读取优先级依次为：`.secrets.json` -> 环境变量 -> 占位符（可选项则为空）。其他可调环境变量：
 
@@ -226,7 +226,7 @@ python -X utf8 scripts/colab_cli.py yoga [gui | wake | status | stop]   # 可选
 
 python -X utf8 scripts/colab_kernel.py --list             # 现役与归档模型
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]   # 新模型 HF 预检
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # 只导出 Colab-yoga runners（不写 Notebook）
+python -X utf8 scripts/colab_kernel.py --runners-only              # 只导出 Colab-yoga runners（不写 Notebook）
 python -X utf8 scripts/colab_kernel.py --all [--mirror-drive]    # 生成全部现役 Notebook 并导出 Colab-yoga runners
 python -X utf8 scripts/colab_meter.py status              # 后备轨道：云端账本 + 当前分配
 python -X utf8 scripts/colab_meter.py stop --all          # 后备轨道：强杀并打印双轨账单
@@ -328,7 +328,7 @@ python -X utf8 check_local_mcp_bind.py
 | `scripts/make_g4_fn_notebook.py`、`make_g4_fn_nl_notebook.py` | 归档模型 `qwen38-fn` / `qwen38-fn-nl` 的生成入口 |
 | `scripts/bench_ab.py` | 对在跑的服务做 A/B 基准（decode / recall / tools / compare） |
 | `scripts/bench_local.py` | 离线本地性能基准（生成/导出、CLI 冷启动、保活单拍、可选 `--tests`），输出 `common.py` 兼容 JSON |
-| `scripts/colab_sync.py` | 后备轨道：Colab 网页推送与单元格执行（BrowserMCP→Playwriter→PW）及 /tun/m 释放 |
+| `scripts/colab_sync.py` | 后备轨道：Colab 网页推送与单元格执行（配置桥或扩展）及 /tun/m 释放 |
 | `scripts/colab_meter.py` | 后备轨道：零 OAuth status / start / stop CLI 与双轨 CU 账单 |
 | `scripts/colab_pw.mjs` | Playwriter 后备后端（支持 __ANY__ 标签页复用模式） |
 | `scripts/local_mcp.py` / `.mjs` | 专用令牌鉴权的 Pi 原生工具与生命周期 helper |

@@ -1,4 +1,4 @@
-"""Push generated notebook cells into a Colab tab of the signed-in Edge (optional BrowserMCP bridge, then Playwriter, then playwright-cli -s=edge).
+"""Push generated notebook cells into a Colab tab using the configured isolated bridge, or Playwriter / playwright-cli when unconfigured.
 
 Shared by make_*_notebook.py --sync-colab. The Colab tab is chosen by Drive file id: a tab on any other
 notebook is never touched. Cells are matched by type, surplus cells are deleted, texts are set and read back,
@@ -25,7 +25,7 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
+import uuid
 import time
 import zlib
 from pathlib import Path
@@ -52,12 +52,11 @@ def _resolve_playwright_cli_js() -> Path:
 CLI_JS = _resolve_playwright_cli_js()
 CLI_TIMEOUT = 120  # the bridge hangs forever when it drops, so every call needs an upper bound
 PW_HELPER = Path(__file__).with_name('colab_pw.mjs')
-# Optional first tier. Nothing is assumed about where (or whether) a BrowserMCP bridge script lives.
+# A configured bridge is exclusive: a timeout can follow a successful notebook write.
 _bmcp_setting = optional_setting('browsermcp_bridge', 'COLAB_BROWSERMCP_BRIDGE')
 BMCP_BRIDGE = Path(_bmcp_setting).expanduser() if _bmcp_setting else None
 _target = {}
-# Tier in use: None/'browsermcp' -> 'playwriter' -> 'bridge' (playwright-cli). A tier that fails once is skipped
-# for the rest of the process.
+# The extension chain is available only without a configured bridge.
 _backend = None
 ANY_TAB = '__ANY__'
 ANY_URL = 'https://colab.research.google.com/'
@@ -134,6 +133,34 @@ return {
 };
 }"""
 
+# Configured bridges close isolated sessions. Keep the page alive until the
+# kernel acknowledges this particular cell, even if allocation is slow.
+RUN_FIRST_JS = r"""async () => {
+const nb = window.colab?.global?.notebook;
+const first = nb?.cells.find(c => c.getType() === 'code');
+const refused = reason => ({ ran: false, executionConfirmed: false, error: reason });
+if (location.origin !== 'https://colab.research.google.com' || location.pathname !== '/drive/' + __DRIVE_ID__)
+  return refused('wrong notebook');
+if (!first || nb.getNotebookModel().isBackingFileDirty()) return refused('notebook changed after verification');
+const cell = document.querySelector('#cell-' + CSS.escape(first.getId()));
+const run = cell?.querySelector('colab-run-button');
+const button = run?.shadowRoot?.querySelector('button') || run?.querySelector('button');
+if (!button || button.disabled) return refused('run control unavailable');
+const count = () => first.getExecutionCount?.() ?? first.executionCount ?? run.getAttribute('execution-count');
+const before = count();
+if (typeof first.getExecutionCount !== 'function' && !('executionCount' in first) && !run.hasAttribute('execution-count'))
+  return refused('no execution counter available');
+button.click();
+for (let i = 0; i < 180; i++) {
+  const current = count();
+  if (nb.kernel?.isConnected?.() && Number.isSafeInteger(Number(current)) &&
+      Number(current) > 0 && Number(current) !== Number(before))
+    return { ran: true, kernelConnected: true, executionConfirmed: true };
+  await new Promise(resolve => setTimeout(resolve, 500));
+}
+return { ran: null, executionConfirmed: false };
+}"""
+
 READBACK_JS = r"""async () => {
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 if (!location.href.includes(__DRIVE_ID__)) return { error: 'wrong tab', href: location.href };
@@ -170,27 +197,19 @@ class _BackendUnavailable(RuntimeError):
 
 _PlaywriterUnavailable = _BackendUnavailable
 
-# Runs inside the BrowserMCP REPL (Node side). The page function is read from a temp file because the
-# sync payload is far beyond the 32767-char Windows command line. A notebook tab this opens is kept
-# (markDeliverable) like the Playwriter path; an __ANY__ temp tab is closed by session_finish, and a claimed
-# user tab is released untouched.
+# stdin avoids Windows command-line limits and a plaintext temporary notebook.
 BMCP_DRIVER = r"""await (async () => {
-const fs = await import('node:fs');
-const js = fs.readFileSync(__PATH__, 'utf8');
+const js = __SOURCE__;
 const driveId = __DRIVE__, url = __URL__;
 const anyTab = driveId === '__ANY__';
 const first = (e) => String(e?.message || e).split('\n')[0];
 let tab;
 try {
   await browser.nameSession('Colab sync');
-  const found = await browser.user.openTabs({ query: anyTab ? 'colab.research.google.com' : driveId, limit: 20 });
-  const hits = found.items.filter((i) => anyTab ? /^https:\/\/colab\.research\.google\.com(\/|$)/.test(i.url) : i.url.includes(driveId));
-  if (hits.length) {
-    tab = await browser.user.claimTab({ tabId: hits[hits.length - 1].tabId });
-  } else {
-    tab = await browser.tabs.new(url);
-    if (!anyTab) await tab.markDeliverable();
-  }
+  const owned = (await browser.tabs.list()).find(t => t.url && t.url.startsWith(url));
+  tab = owned ? await browser.tabs.get(owned.id) : await browser.tabs.new(url);
+  if (new URL(await tab.url()).origin !== "https://colab.research.google.com")
+    return {result:{error:"Sign in to Colab in the configured automation profile."}};
 } catch (e) {
   return { bmcpError: first(e) };
 }
@@ -206,48 +225,42 @@ def _bmcp_eval(js, timeout=CLI_TIMEOUT, target=None):
     target = target or _target
     if BMCP_BRIDGE is None or not BMCP_BRIDGE.exists():
         raise _BackendUnavailable('BrowserMCP bridge not configured (COLAB_BROWSERMCP_BRIDGE)')
-    fd, page_path = tempfile.mkstemp(prefix='colab-bmcp-', suffix='.js')
+    driver = (BMCP_DRIVER.replace('__DRIVE__', json.dumps(target['drive_id'])).replace('__URL__', json.dumps(target['url']))
+              .replace('__EVAL_MS__', str((timeout - 15) * 1000)).replace('__SOURCE__', json.dumps(js)))
+    session = ['-s', target['session']] if target.get('session') else []
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
-            f.write(js)
-        driver = (BMCP_DRIVER.replace('__PATH__', json.dumps(Path(page_path).as_posix()))
-                  .replace('__DRIVE__', json.dumps(target['drive_id'])).replace('__URL__', json.dumps(target['url']))
-                  .replace('__EVAL_MS__', str((timeout - 15) * 1000)))
-        try:
-            proc = subprocess.run(['node', str(BMCP_BRIDGE), '--timeout', str(timeout * 1000), '-e', driver],
-                                  capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout + 20)
-        except subprocess.TimeoutExpired:
-            raise _BackendUnavailable('no answer within %ss' % timeout)
-    finally:
-        Path(page_path).unlink(missing_ok=True)
+        proc = subprocess.run(['node', str(BMCP_BRIDGE), *session, '--timeout', str(timeout * 1000), '--stdin'],
+                              input=driver, capture_output=True, encoding='utf-8', errors='replace', timeout=timeout + 20)
+    except subprocess.TimeoutExpired:
+        raise _BackendUnavailable('No bridge receipt. Verify the notebook or account before retrying.')
     try:
         out = json.loads(proc.stdout)
     except ValueError:
         out = None
     if proc.returncode or not isinstance(out, dict) or not out.get('ok') or not isinstance(out.get('value'), dict):
-        raise _BackendUnavailable((proc.stderr or proc.stdout).strip()[-400:] or 'bridge printed nothing')
+        raise _BackendUnavailable('Missing or invalid bridge receipt. Verify the notebook or account before retrying.')
     value = out['value']
     if 'bmcpError' in value:
         raise _BackendUnavailable(value['bmcpError'])
+    if 'result' not in value:
+        raise _BackendUnavailable('Incomplete bridge receipt. Inspect state before retrying.')
     return value['result']
 
 
 def _tiered(js, target):
-    """Try BrowserMCP (when configured), then Playwriter. Returns (True, result) or (False, None) once both are out."""
+    """Never redispatch work from a selected bridge into a different browser."""
     global _backend
-    tiers = ([('browsermcp', _bmcp_eval)] if BMCP_BRIDGE else []) + [('playwriter', _pw_eval)]
-    if _backend == 'playwriter':
-        tiers = [t for t in tiers if t[0] == 'playwriter']
-    elif _backend == 'bridge':
-        tiers = []
-    for name, fn in tiers:
-        try:
-            result = fn(js, target=target)
-            _backend = name
-            return True, result
-        except _BackendUnavailable as e:
-            print('%s unavailable (%s); trying the next browser tier' % (name, e), file=sys.stderr)
-    return False, None
+    if BMCP_BRIDGE is not None:
+        return True, _bmcp_eval(js, target=target)
+    if _backend == 'bridge':
+        return False, None
+    try:
+        result = _pw_eval(js, target=target)
+        _backend = 'playwriter'
+        return True, result
+    except _BackendUnavailable as error:
+        print('Playwriter unavailable (%s); trying the extension CLI' % error, file=sys.stderr)
+        return False, None
 
 
 def _pw_eval(js, timeout=CLI_TIMEOUT, target=None):
@@ -268,10 +281,10 @@ def _pw_eval(js, timeout=CLI_TIMEOUT, target=None):
 
 def _eval(js):
     global _backend
+    ok, result = _tiered(js, _target)
+    if ok:
+        return result
     if _backend != 'bridge':
-        ok, result = _tiered(js, _target)
-        if ok:
-            return result
         _backend = 'bridge'
         _select_tab(_target['drive_id'], _target['url'])
     if len(js) > 30000:
@@ -350,11 +363,10 @@ def _eval_any(js):
     temporary tab is opened and closed again right after the evaluation."""
     global _backend
     target = {'drive_id': ANY_TAB, 'url': ANY_URL}
-    if _backend != 'bridge':
-        ok, result = _tiered(js, target)
-        if ok:
-            return result
-        _backend = 'bridge'
+    ok, result = _tiered(js, target)
+    if ok:
+        return result
+    _backend = 'bridge'
     return _bridge_eval_any(js)
 
 
@@ -422,6 +434,40 @@ def _want_cells(nb_cells):
 
 def sync_to_colab(nb, drive_id, run_cell1=False, release_runtime=False, label=None):
     """nb is the notebook dict; returns the final sync report. Raises RuntimeError on any mismatch."""
+    if not BMCP_BRIDGE:
+        return _sync_notebook(nb, drive_id, run_cell1, release_runtime, label)
+    if run_cell1 and release_runtime:
+        raise ValueError('Choose either --run-cell1 or --release-runtime')
+    session = 'colab-' + uuid.uuid4().hex
+    command = ['node', str(BMCP_BRIDGE), 'session']
+    subprocess.run([*command, 'new', session], stdout=subprocess.DEVNULL, check=True, timeout=75)
+    _target['session'] = session
+    pending = False
+    try:
+        report = _sync_notebook(nb, drive_id, False, release_runtime, label)
+        if run_cell1:
+            pending = True
+            receipt = _eval(RUN_FIRST_JS.replace('__DRIVE_ID__', json.dumps(drive_id)))
+            if receipt.get('ran') is False:
+                pending = False
+                raise RuntimeError('Cell 1 not started: ' + str(receipt.get('error', 'no control')))
+            if not (receipt.get('executionConfirmed') and receipt.get('kernelConnected') and receipt.get('ran')):
+                raise RuntimeError('Unconfirmed Cell 1 execution. Verify account and notebook before retrying.')
+            pending = False
+            report.update(receipt)
+            import colab_meter
+            colab_meter.start_meter(label or 'colab-' + drive_id[:6], nb['metadata'].get('colab', {}).get('gpuType'))
+        return report
+    finally:
+        _target.pop('session', None)
+        if pending:
+            print('Possible billable allocation. Inspect session %s and --status now. Do not repeat the click. '
+                  'The bridge idle timer still applies.' % session, file=sys.stderr)
+        else:
+            subprocess.run([*command, 'delete', session], stdout=subprocess.DEVNULL, check=True, timeout=25)
+
+
+def _sync_notebook(nb, drive_id, run_cell1, release_runtime, label):
     url = 'https://colab.research.google.com/drive/' + drive_id
     want = _want_cells(nb['cells'])
     colab_meta = nb['metadata'].get('colab', {})

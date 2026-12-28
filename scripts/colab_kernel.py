@@ -12,8 +12,9 @@ kernel; their last generated notebooks stay in notebooks/.
   per-model-card sampling, post-load release of GPU-only tmpfs copies into a larger prompt cache,
   in-runtime hot switch between the registered quants, 7-cell layout, and 45-min idle guard.
 - Auto-distribution: generates notebooks/private/<name>.ipynb (git-ignored; --sanitized writes the committed notebooks/<name>.ipynb), auto-resolves new Google Drive cloud_id from DriveFS SQLite DB
-  into .secrets.json, AST-validates all code cells, and syncs to Colab Web (--sync-colab) and Magpie (--sync-magpie,
-  additive). A private build carries real keys, so it is mirrored to a Drive folder only on request:
+  into .secrets.json, AST-validates all code cells, and syncs to Colab Web (--sync-colab). Magpie is kept in step
+  with the currently loaded model only (by Colab-yoga or colab_cli.py, or on explicit --sync-magpie, which probes the
+  live service and clears unloaded models). A private build carries real keys, so it is mirrored to a Drive folder only on request:
   `notebooks_dir` in .secrets.json, COLAB_NOTEBOOKS_DIR, or --mirror-drive (probe for a local My Drive).
 - Colab-yoga: unless --sanitized, also exports the headless cell-1 runners to %LOCALAPPDATA%/Colab-yoga/colab_kernel_runners.json
   (created on demand; COLAB_YOGA_DIR overrides that dir) and refreshes an older copy in %LOCALAPPDATA%/Programs/Colab-yoga
@@ -22,7 +23,7 @@ kernel; their last generated notebooks stay in notebooks/.
 
 Usage:
   python -X utf8 scripts/colab_kernel.py --all [--sync-colab] [--sync-magpie] [--mirror-drive]
-  python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]
+  python -X utf8 scripts/colab_kernel.py --runners-only
   python -X utf8 scripts/colab_kernel.py <slug> [--sanitized] [--output-dir DIR] [--sync-colab]
 """
 from __future__ import annotations
@@ -3026,42 +3027,61 @@ def _run_magpie(launcher: tuple[str, ...], *args: str, **kw) -> subprocess.Compl
     return subprocess.run(argv, **kw)
 
 
-def sync_magpie_models(provider: str):
-    """Make the Magpie provider `provider` list every active model (archived and removed ones taken off and reset)."""
-    # `magpie provider models <id> <ids…>` 是整体替换：先读现有模型（model list + model specs）再取并集，
-    # 同时剔除并 reset 已移入 ARCHIVED_MODELS 或 removed_models 的归档/移除模型，确保 Magpie 不残留僵尸条目。
-    if not provider or is_placeholder(provider):
-        print('magpie_provider is not set (.secrets.json or MAGPIE_PROVIDER): skipped --sync-magpie. '
-              'Set it to the id of the Magpie provider that points at this service.')
-        return
+MAGPIE_PLUGIN_NAME = 'magpie-colab-yoga'
+MAGPIE_PLUGIN_PROVIDER = 'colab-yoga'
+
+
+def model_magpie_spec(spec: dict) -> dict:
+    """Canonical Magpie metadata exported into runners for the native magpie-colab-yoga plugin."""
+    ctx = int(spec.get('context') or CONTEXT_TOKENS)
+    return {
+        'context': ctx,
+        'max_output': int(min(65_536, ctx // 2)),
+        'vision': bool(any(f.get('role') == 'mmproj' for f in spec.get('files') or ())),
+        'reasoning': '' if spec.get('template_family') == 'generic' else (spec.get('magpie_reasoning') or 'low,medium,high,xhigh'),
+    }
+
+
+def magpie_plugin_linked(provider: str = MAGPIE_PLUGIN_PROVIDER, home: Path | None = None) -> bool:
+    """True when the native magpie-colab-yoga plugin is installed, enabled, and signed in."""
+    base = (home if home is not None else Path.home()) / '.config' / 'magpie'
+    try:
+        plugins = json.loads((base / 'plugins.json').read_text(encoding='utf-8')).get('plugins') or []
+    except (OSError, ValueError, AttributeError):
+        return False
+    enabled = False
+    for entry in plugins:
+        if not isinstance(entry, dict) or entry.get('off'):
+            continue
+        spec = str(entry.get('spec') or '').replace('\\', '/').rstrip('/')
+        if spec == MAGPIE_PLUGIN_NAME or spec.endswith('/' + MAGPIE_PLUGIN_NAME):
+            enabled = True
+            break
+    if not enabled:
+        return False
+    try:
+        auth = json.loads((base / 'plugin-auth.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return False
+    return isinstance(auth, dict) and any(k == provider or k.startswith(provider + '#') for k in auth)
+
+
+def refresh_magpie_plugin(provider: str = MAGPIE_PLUGIN_PROVIDER, *, home: Path | None = None) -> str:
+    """Ask Magpie to refresh the dynamic colab-yoga plugin cache without touching providers.json.
+
+    Returns 'done', 'off' (plugin not installed/signed in or CLI absent), or 'failed'.
+    """
+    provider = (provider or '').strip() or MAGPIE_PLUGIN_PROVIDER
+    if not magpie_plugin_linked(provider, home=home):
+        return 'off'
     launcher = _magpie_launcher()
     if launcher is None:
-        print('Magpie CLI not found on PATH; skipped --sync-magpie (it is an optional gateway, nothing else depends on it).')
-        return
-    listed = _run_magpie(launcher, 'model', 'list', capture_output=True, text=True, encoding='utf-8', check=True).stdout
-    specs = _run_magpie(launcher, 'model', 'specs', capture_output=True, text=True, encoding='utf-8', check=True).stdout
-    existing = [tok.split('/', 1)[1] for tok in (listed + '\n' + specs).split()
-                if tok.startswith(provider + '/') and not tok.endswith('/*')]
-    removed = load_removed_models()
-    active_specs = listed_models()
-    by_alias = {m['alias']: m for m in active_specs.values()}
-    aliases = list(by_alias)
-    archived_aliases = ({m['alias'] for s, m in ARCHIVED_MODELS.items() if s not in MODELS}
-                        | {MODELS[s]['alias'] for s in removed if s in MODELS}) - set(aliases)
-    keep = [a for a in dict.fromkeys(existing + aliases) if a not in archived_aliases]
-    for arch in sorted(archived_aliases & set(existing)):
-        for sub in ('spec', 'efforts', 'wire', 'name'):
-            _run_magpie(launcher, 'model', sub, f'{provider}/{arch}', '--reset', capture_output=True, check=False)
-    # Single-slot Colab G4 serves one model at a time on /v1/models; list=off prevents Magpie's
-    # periodic refresh from setting aside the other active presets whenever a different model runs.
-    _run_magpie(launcher, 'provider', 'set', provider, 'list=off', capture_output=True, check=False)
-    _run_magpie(launcher, 'provider', 'models', provider, *keep, check=True)
-    for alias, spec in by_alias.items():
-        ctx = spec.get('context') or CONTEXT_TOKENS
-        vision = 'on' if any(f.get('role') == 'mmproj' for f in spec.get('files') or ()) else 'off'
-        reasoning = spec.get('magpie_reasoning') or 'low,medium,high,xhigh'
-        _run_magpie(launcher, 'model', 'spec', f'{provider}/{alias}', '--context', str(ctx), '--output', '65536',
-                    '--vision', vision, '--reasoning', reasoning, check=True)
+        return 'off'
+    try:
+        _run_magpie(launcher, 'provider', 'refresh', provider, capture_output=True, check=True, timeout=45)
+    except (OSError, subprocess.SubprocessError):
+        return 'failed'
+    return 'done'
 
 
 def probe_hf_repo(repo_id: str, rev: str = 'main') -> None:
@@ -3217,6 +3237,7 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
                 **({'base': spec['base']} if spec.get('base') else {}),
                 'root_dir': spec['root_dir'],
                 'min_vram_mib': spec['min_vram_mib'],
+                **model_magpie_spec(spec),
                 **({} if slug in MODELS else {'added': True}),
                 'files': [
                     {
@@ -3300,13 +3321,6 @@ def main():
             refused = bool(runner_config(cfg)[1]) and (_yoga_dir_created_on_demand()
                                                            or yoga_runners_path().parent.exists())
             export_yoga_runners(cfg)
-            provider = (cfg.get('magpie_provider') or '').strip()
-            if '--sync-magpie' in args:
-                sync_magpie_models(provider)
-            elif not refused and '--no-sync-magpie' not in args and provider and not is_placeholder(provider):
-                sync_magpie_models(provider)
-        elif '--sync-magpie' in args:
-            sync_magpie_models((load_config([])[0].get('magpie_provider') or '').strip())
     return 1 if refused else 0
 
 

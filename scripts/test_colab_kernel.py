@@ -487,6 +487,7 @@ class NotebookTests(unittest.TestCase):
         self.assertIsNone(ck._ACTIVE_BUILD_CACHE.get())
 
         with mock.patch.object(ck, '_assert_prod_startup', wraps=ck._assert_prod_startup) as check_prod, \
+                mock.patch.object(ck, 'listed_models', return_value=dict(ck.MODELS)), \
                 tempfile.TemporaryDirectory() as td, contextlib.redirect_stdout(io.StringIO()):
             with ck._build_cache_scope():
                 for other in ck.MODELS.values():
@@ -616,45 +617,30 @@ class NotebookTests(unittest.TestCase):
                     p2.stdout.close()
 
 
-class MagpieSyncTests(unittest.TestCase):
-    def test_sync_without_a_provider_is_skipped_before_any_magpie_call(self):
-        out = io.StringIO()
-        with mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)),                 mock.patch.object(ck.subprocess, 'run', side_effect=AssertionError('magpie must not run')),                 contextlib.redirect_stdout(out):
-            ck.sync_magpie_models('')
-        self.assertIn('magpie_provider is not set', out.getvalue())
+class MagpiePluginRefreshTests(unittest.TestCase):
+    def test_refresh_skips_when_plugin_not_installed_and_runs_only_refresh_when_linked(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            cfg_dir = home / '.config' / 'magpie'
+            cfg_dir.mkdir(parents=True)
+            with mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
+                    mock.patch.object(ck.subprocess, 'run', side_effect=AssertionError('magpie must not run')):
+                self.assertEqual(ck.refresh_magpie_plugin(home=home), 'off')
 
-    def test_sync_keeps_models_outside_registry_and_prunes_archived(self):
-        listed = '  gw/Old-Model  low/medium\n  gw/Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS  low\n  other/x\n'
-        specs = '  gw/*  context 500000\n  gw/Custom-External  context 500000\n'
-        calls = []
-
-        def fake_run(argv, **kw):
-            calls.append(argv[-1])
-            if argv[-1].endswith('model list'):
-                out = listed
-            elif argv[-1].endswith('model specs'):
-                out = specs
-            else:
-                out = ''
-            return subprocess.CompletedProcess(argv, 0, stdout=out)
-
-        with mock.patch.object(ck, '_magpie_launcher', return_value=('bash', '-lc')), \
-                mock.patch.object(ck.subprocess, 'run', side_effect=fake_run):
-            ck.sync_magpie_models('gw')
-        replace = next(c for c in calls if 'provider models gw' in c).split()
-        self.assertIn('Old-Model', replace)
-        self.assertIn('Custom-External', replace)
-        self.assertNotIn('Swift-1.5-Qwen3.8-Flash-Next-IQ4_XS', replace)
-        self.assertNotIn('*', replace)
-        for spec in ck.MODELS.values():
-            self.assertIn(spec['alias'], replace)
-            told = next(c for c in calls if f"model spec gw/{spec['alias']} " in c).split()
-            self.assertEqual(int(told[told.index('--context') + 1]), spec.get('context') or ck.CONTEXT_TOKENS)
-        self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
-                         dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
-                                        'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
-                                        'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
-        self.assertEqual(len(replace), len(set(replace)))
+            (cfg_dir / 'plugins.json').write_text(
+                json.dumps({'plugins': [{'spec': '/app/plugins/magpie-colab-yoga'}]}), encoding='utf-8')
+            (cfg_dir / 'plugin-auth.json').write_text(
+                json.dumps({'colab-yoga': {'type': 'api', 'key': 'auto'}}), encoding='utf-8')
+            calls = []
+            with mock.patch.object(ck, '_magpie_launcher', return_value=('magpie',)), \
+                    mock.patch.object(ck, '_run_magpie',
+                                      side_effect=lambda l, *a, **kw: calls.append(a) or subprocess.CompletedProcess(a, 0)):
+                self.assertEqual(ck.refresh_magpie_plugin(home=home), 'done')
+            self.assertEqual(calls, [('provider', 'refresh', 'colab-yoga')])
+            self.assertEqual({s: m.get('context') for s, m in ck.MODELS.items() if m.get('context')},
+                             dict.fromkeys(('qwen38-huihui-v2-q5-strata', 'qwen38-heretic2-q8-strata',
+                                            'qwen38-huihui-v2-q5', 'qwen38-huihui-v2-strata', 'qwen38-huihui-v2',
+                                            'gemma4-31b', 'qwen38-27b-rvn', 'glm53-flash'), 262_144))
 
 
 class ModelProvenanceTests(unittest.TestCase):
