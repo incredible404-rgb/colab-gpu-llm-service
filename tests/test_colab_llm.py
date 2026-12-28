@@ -80,6 +80,32 @@ class RentTests(HomeCase):
             account.rent('G4', 'n', 3600)  # asking again cannot change this one
         self.assertIs(caught.exception.problem, Problem.NOT_ENTITLED)
 
+    def test_a_machine_missing_for_a_moment_is_asked_for_again(self):
+        self.colab.answers = [503, 'ok']
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(service._ensure_session('m', 'G4'), ('m', 'gpu-g4-2', True))
+        self.assertTrue(notes.load_use('gpu-g4-2'))
+
+    def test_one_that_could_not_be_given_back_is_ours_to_release(self):
+        def elsewhere():
+            self.colab.machines['x'] = 'gpu-g4-other'
+        self.colab.on_ask = elsewhere
+        self.colab.kept.add('gpu-g4-1')
+        code, answer = self.run_cli('up', 'gemma4-31b')
+        self.assertEqual((code, answer['code']), (1, 'machine_elsewhere'))
+        self.assertIn('gpu-g4-1', answer['error'])
+        self.colab.kept.clear()
+        self.assertEqual(self.run_cli('down')[1]['released'], ['gpu-g4-1'])
+
+    def test_a_sign_in_withdrawn_meanwhile_is_no_crash(self):
+        from google.auth.exceptions import RefreshError
+        with mock.patch.object(self.state._client, 'list_assignments', side_effect=RefreshError('gone', {'error': 'invalid_grant'})):
+            code, answer = self.run_cli('status')
+            self.assertEqual((code, answer['code']), (3, 'signed_out'))
+            self.assertEqual(ka.release('gpu-1', lambda line: None), True)  # Colab itself took it back
+            with mock.patch.object(self.state._client, 'unassign', side_effect=RefreshError('gone', {'error': 'invalid_grant'})):
+                self.assertEqual(ka.release('gpu-1', lambda line: None), False)
+
     def test_ctrl_c_gives_back_a_machine_that_came_meanwhile(self):
         self.colab.answers = ['lost']
 

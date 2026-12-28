@@ -86,7 +86,8 @@ def explain(err: AccountError) -> str:
     if not ZH or err.problem not in zh:
         return service.explain(err)
     return zh[err.problem] + ('（%s）' % err.detail if err.detail else '') + (
-        '最后一次申请没收到回音，现在也查不到有没有开出机器：联网后运行 colab-llm status 看一眼。' if err.unsure else '')
+        '最后一次申请没收到回音，现在也查不到有没有开出机器：联网后运行 colab-llm status 看一眼。' if err.unsure else '') + (
+        '同时分到的一台没能退回，正在计费：运行 colab-llm down %s。' % err.stuck if err.stuck else '')
 
 
 # ─── Reading ─────────────────────────────────────────────────────────────────

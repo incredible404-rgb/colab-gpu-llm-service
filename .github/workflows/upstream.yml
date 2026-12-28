@@ -68,6 +68,6 @@ jobs:
             echo "- Tests of Colab-yoga: $(word ${{ steps.tests.outputs.yoga }})"
             echo
             echo "To move the pin, see \"Bumping colab-cli\" in Colab-yoga's docs/integration.md. What fails is most likely followed in scripts/colab_account.py."
-            grep -hE "^(FAIL|ERROR):" here.log yoga.log | head -40 | sed 's/^/    /'
+            { grep -hE "^(FAIL|ERROR):" here.log yoga.log || true; } | head -40 | sed 's/^/    /'
           } > body.md
           gh issue create --title "$title" --body-file body.md

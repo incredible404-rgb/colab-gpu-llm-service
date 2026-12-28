@@ -148,7 +148,8 @@ def explain(err: colab_account.AccountError) -> str:
         p.COLAB: 'Colab answered with an error',
     }[err.problem] + (' [%s]' % err.detail if err.detail and err.problem is not p.NOT_INSTALLED else '') + (
         '. The last request got no answer and it cannot be told now whether it brought a machine: check '
-        '`colab-llm status` once online' if err.unsure else '')
+        '`colab-llm status` once online' if err.unsure else '') + (
+        '. A machine that came all the same could not be given back and BILLS: `colab-llm down %s`' % err.stuck if err.stuck else '')
 
 
 def sessions() -> list[str]:
@@ -694,10 +695,16 @@ def _find_or_rent(slug: str, gpu: str, wait_s: float) -> tuple[str, str, bool]:
                          'nothing was rented. See `colab-llm status`; `colab-llm down <id>` releases one' % (
                              gpu.upper(), ', '.join(m.name or m.endpoint for m in there)))
     print('[colab_cli] asking Colab for a %s' % gpu.upper(), flush=True)
-    machine = colab_account.rent(gpu.upper(), slug, wait_s, _told_waiting)
-    machine_files.save_use(machine_files.Use(machine.endpoint, gpu.upper(), time.time(), time.time()))  # it is ours
-    print('[colab_cli] rented %s (session %s), billing starts now' % (machine.endpoint, slug), flush=True)
-    return slug, machine.endpoint, True
+    try:
+        ours = colab_account.rent(gpu.upper(), slug, **({'wait_s': wait_s} if wait_s else colab_account.BRIEFLY), told=_told_waiting).endpoint
+    except colab_account.AccountError as err:
+        ours = err.stuck
+        raise
+    finally:
+        if ours:
+            machine_files.save_use(machine_files.Use(ours, gpu.upper(), time.time(), time.time()))
+    print('[colab_cli] rented %s (session %s), billing starts now' % (ours, slug), flush=True)
+    return slug, ours, True
 
 
 def _keepalive_running(session: str) -> bool:

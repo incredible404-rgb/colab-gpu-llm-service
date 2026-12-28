@@ -50,6 +50,8 @@ WAIT_EVERY_S = 3.0  # at least this from one request to the next, for refusals t
 WAIT_REQUEST_S = 45  # a request that hangs longer is asked again, and found if it did get a machine
 WAIT_SLOWEST_S = 120.0  # as far as "too many requests" stretches the pause
 WAIT_RETRY_AFTER_MAX_S = 600.0
+# Without waiting for hours: a few requests, for a machine that is missing only at this moment.
+BRIEFLY = {'wait_s': 70, 'every_s': 15.0}
 
 
 class Problem(str, Enum):
@@ -70,11 +72,12 @@ class Problem(str, Enum):
 
 
 class AccountError(Exception):
-    """unsure: the last request got no answer, and whether it brought a machine cannot be told now."""
+    """unsure: the last request got no answer, and whether it brought a machine cannot be told now.
+    stuck: a machine that came, was not to be kept and could not be given back. It bills."""
 
-    def __init__(self, problem: Problem, detail: str = '', unsure: bool = False):
+    def __init__(self, problem: Problem, detail: str = '', unsure: bool = False, stuck: str = ''):
         super().__init__('%s: %s' % (problem.value, detail) if detail else problem.value)
-        self.problem, self.detail, self.unsure = problem, detail, unsure
+        self.problem, self.detail, self.unsure, self.stuck = problem, detail, unsure, stuck
 
 
 def _reason(err: BaseException) -> str:
@@ -174,6 +177,17 @@ def _keyring_trouble():
         raise AccountError(Problem.KEYRING, type(err).__name__) from err
 
 
+def _refresh_refused(err) -> AccountError:
+    """What a RefreshError of google-auth means."""
+    said = next((arg.get('error') for arg in err.args if isinstance(arg, dict)), None)
+    if bool(getattr(err, 'retryable', False)) or said in ('server_error', 'temporarily_unavailable'):
+        problem = Problem.OFFLINE
+    else:
+        problem = {'invalid_grant': Problem.SIGNED_OUT, 'invalid_client': Problem.BAD_CLIENT,
+                   'unauthorized_client': Problem.BAD_CLIENT}.get(said, Problem.REFUSED)
+    return AccountError(problem, said or type(err).__name__)
+
+
 def _credentials():
     """Usable credentials. Never starts google-colab-cli's own sign-in, which would wait for input."""
     from google.auth import exceptions
@@ -197,16 +211,10 @@ def _credentials():
             creds.refresh(request)
             break
         except (exceptions.TransportError, requests.RequestException, exceptions.RefreshError) as err:
-            said = next((arg.get('error') for arg in err.args if isinstance(arg, dict)), None)
-            if said == 'invalid_grant':
-                raise AccountError(Problem.SIGNED_OUT) from err
-            passing = (not isinstance(err, exceptions.RefreshError) or bool(getattr(err, 'retryable', False))
-                       or said in ('server_error', 'temporarily_unavailable'))
-            if not passing:
-                raise AccountError(Problem.BAD_CLIENT if said in ('invalid_client', 'unauthorized_client')
-                                   else Problem.REFUSED, said or type(err).__name__) from err
-            if not tries_left:
-                raise AccountError(Problem.OFFLINE, type(err).__name__) from err
+            problem = (_refresh_refused(err) if isinstance(err, exceptions.RefreshError)
+                       else AccountError(Problem.OFFLINE, type(err).__name__))
+            if problem.problem is not Problem.OFFLINE or not tries_left:
+                raise problem from err
             time.sleep(REFRESH_TRIES - tries_left)
     with _keyring_trouble():
         TOKENS.write(creds.to_json())
@@ -330,6 +338,8 @@ def asking():
         raise AccountError(kind, 'HTTP %s' % status) from err
     except (requests.RequestException, exceptions.TransportError) as err:
         raise AccountError(Problem.OFFLINE, type(err).__name__) from err
+    except exceptions.RefreshError as err:  # the access was withdrawn while this process ran
+        raise _refresh_refused(err) from err
 
 
 def _machines() -> tuple[Machine, ...]:
@@ -371,11 +381,12 @@ def session_for(name: str, gpu: str, answer, high_ram: bool = False):
 
 
 def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, next_s, why: None,
-         cancel: threading.Event | None = None, counts=None, ignore: tuple[str, ...] = ()):
+         cancel: threading.Event | None = None, counts=None, ignore: tuple[str, ...] = (), every_s: float = WAIT_EVERY_S):
     """A new machine as a saved session. With wait_s, asks until there is one or that time is over.
 
     Every request names the same notebook, so one whose answer got lost is found by the next instead of being
     followed by a second machine. However it ends without one, it first looks whether there is one after all.
+    From one request to the next it lets every_s pass at least.
     A machine for which counts(machine) holds (by default one of the same type), unless its endpoint is in
     `ignore`, ends it with ELSEWHERE: one was asked for, not two.
     Setting `cancel` ends it with STOPPED; when Colab said yes at that moment the machine is returned, and it is
@@ -386,7 +397,7 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
     high_ram = gpu not in SINGLE_SHAPE_GPUS
     counts = counts or (lambda m: m.gpu == gpu)
     notebook, start = uuid.uuid4(), time.monotonic()
-    every, attempt, lost = WAIT_EVERY_S, 0, False
+    every, attempt, lost = every_s, 0, False
     os.environ['COLAB_CLI_ASSIGN_RETRIES'] = '0'  # it would wait 10, 20 and 40 s by itself
     os.environ['COLAB_CLI_REQUEST_TIMEOUT'] = str(WAIT_REQUEST_S)
 
@@ -429,7 +440,8 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
         other = there(answer.endpoint)
         if other:
             left = release([answer.endpoint])
-            raise AccountError(Problem.ELSEWHERE, other + (', and %s could not be given back' % left[0] if left else ''))
+            raise AccountError(Problem.ELSEWHERE, other, stuck=left[0] if left else '')
+        connect().store.add(session)  # again: a list that does not show it yet had it forgotten
         return session
 
     try:
@@ -460,6 +472,9 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
                 if other:
                     return end(Problem.ELSEWHERE, other)
                 continue
+            except Exception as err:  # Colab answered, and what it said cannot be read: it may have been a yes
+                lost = True
+                return end(Problem.COLAB, '%s: %s' % (type(err).__name__, _reason(err).splitlines()[0]))
             return take(answer)
         return end(Problem.STOPPED)
     except KeyboardInterrupt:
