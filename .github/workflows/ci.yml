@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest]  # macOS: on the maintainer's Mac, see AGENTS.md
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
