@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "colab-gpu-llm-service"
+version = "1.5.0.dev0"
+description = "Run your own LLM on a Google Colab GPU from the terminal or an agent: colab-llm"
+readme = "README.en.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = ["google-colab-cli==0.8.0"]  # the same as COLAB_CLI_VERSION in scripts/colab_path.py
+
+[project.urls]
+Homepage = "https://github.com/incredible404-rgb/colab-gpu-llm-service"
+
+[project.scripts]
+colab-llm = "colab_gpu_llm_service.colab_llm:main"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["scripts", "LICENSE"]
+
+[tool.hatch.build.targets.wheel.sources]
+"scripts" = "colab_gpu_llm_service"
+"LICENSE" = "colab_gpu_llm_service/LICENSE"

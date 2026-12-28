@@ -48,7 +48,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from archived_models import ARCHIVED_MODELS
 from colab_sync import sync_requested
 from secrets_config import (FIELDS, REQUIRED, SECRETS_FILE, guard_sync, is_placeholder, load_config,
-                            missing_required, report)
+                            TAILNET, report, runner_config)
 from stdio_utf8 import force_utf8
 from webui_console import console_code
 
@@ -1224,8 +1224,8 @@ _strata_cfg_data = {{
         'top_k': int(SPEC['top_k']),
         'min_p': float(SPEC['min_p']),
     }},
-    'allowed_hosts': [SERVICE_FQDN],
-    'trusted_origins': [f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}', f'http://{{SERVICE_FQDN}}'],
+    'allowed_hosts': [SERVICE_FQDN] if SERVICE_FQDN else [],
+    'trusted_origins': [f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}', f'http://{{SERVICE_FQDN}}'] if SERVICE_FQDN else [],
 }}
 if _drafter_mode == 'dflash2' and _sp.get('dflash2') is not None:
     _strata_cfg_data['draft_model'] = str(_sp['dflash2'])
@@ -1381,7 +1381,7 @@ server_args += [
     '--ui-config-file', str(UI_CFG),
     '--ui-mcp-proxy',
     # 开了 MCP 代理，llama-server 默认只认 localhost，经 Tailscale 来的请求全被 403；按 Host 精确比对（含端口），所以逐个列出。
-    '--cors-origins', ','.join((f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}')),
+    *(['--cors-origins', ','.join((f'http://{{SERVICE_FQDN}}:443', f'https://{{SERVICE_FQDN}}'))] if SERVICE_FQDN else []),
     '--reasoning', 'auto' if SPEC.get('template_family') == 'generic' else 'on',
 ]
 if LOCAL_MCP_IP:
@@ -1634,7 +1634,7 @@ def _mem_available():
     return 0
 
 SERVICE = {('svc:' + svc_name)!r}
-SERVICE_FQDN = {json.dumps(fqdn)}
+SERVICE_FQDN = {json.dumps(fqdn)}  # '' = no tailnet: Colab-yoga reaches the model by its own local address
 SERVICE_TAG = 'tag:colab'
 TS_HOSTNAME = SPEC['ts_hostname']
 TS_CLIENT_ID = {json.dumps(ts_id)}
@@ -1771,7 +1771,7 @@ def prepare_tailscale():
 
 bg_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
 {bg_submit_code}
-fut_ts = bg_executor.submit(prepare_tailscale)
+fut_ts = bg_executor.submit(prepare_tailscale if SERVICE_FQDN else (lambda: None))
 
 subprocess.run(['mount', '-o', 'remount,size=115G', '/dev/shm'], capture_output=True)
 tmpfs_dirs = []
@@ -2336,7 +2336,7 @@ if DEBUG_VERIFY:
     release_gpu_only_copies()
     fut_ts.result()
     bg_executor.shutdown(wait=False)
-    status = ts('serve', 'status').stdout
+    status = ts('serve', 'status').stdout if SERVICE_FQDN else ''
     if SERVICE_FQDN not in status:
         raise RuntimeError('Service 未生效，serve status:' + chr(10) + status)
 else:
@@ -2370,8 +2370,9 @@ else:
 
 print('=' * 64, flush=True)
 print('总启动耗时： %.1fs' % (time.monotonic() - t_boot), flush=True)
-print('网页版：     http://%s:443/' % SERVICE_FQDN, flush=True)
-print('接口：       http://%s:443/v1' % SERVICE_FQDN, flush=True)
+if SERVICE_FQDN:
+    print('网页版：     http://%s:443/' % SERVICE_FQDN, flush=True)
+    print('接口：       http://%s:443/v1' % SERVICE_FQDN, flush=True)
 print('模型名：     %s' % MODEL_ALIAS, flush=True)
 print('=' * 64, flush=True)
 """ + console_code(
@@ -2575,7 +2576,7 @@ display(widgets.VBox([widgets.HBox([guard_button, stop_button]), stop_status]))
 
 释放 G4 GPU 后，右上角显示“重新连接”表示已断开；进入 **代码执行程序 → 管理会话**，显示 **没有正在进行的会话** 即表示 G4 已释放。
 
-计费按运行时挂着的时间算，空闲一样扣。Colab G4（RTX PRO 6000 Blackwell 96GB）约 **8.71–10.05 计算单元/小时**。
+计费按运行时挂着的时间算，空闲一样扣。Colab G4（RTX PRO 6000 Blackwell 96GB）约 **12 计算单元/小时**（2026-12）。
 
 本地提示：`python scripts/colab_meter.py status` 实时查 CU 余额与燃烧率；`python scripts/colab_meter.py stop --all` 强杀全部残留实例并打印双轨 CU 账单。
 """
@@ -2993,14 +2994,24 @@ def yoga_legacy_runner_copies(primary: Path) -> list[Path]:
     return unique
 
 
+def _write_whole(path: Path, text: str) -> None:
+    """Colab-yoga reads the file at any moment: it gets the old one or the new one, never a part."""
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    try:
+        tmp.write_text(text, encoding='utf-8', newline='')
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
     """Export headless cell-1 runner scripts for every listed model (listed_models) to Colab-yoga's install directory.
 
     The default target (yoga_runners_path) is created on demand when COLAB_YOGA_DIR or LOCALAPPDATA is set;
     an explicit out_path, or a default without either variable, is skipped with a hint when its directory
-    does not exist. Refused, naming the fields, when one of the four required values is empty or still a
-    <YOUR_...> placeholder: Colab-yoga would otherwise start a paid GPU with a dummy key and tailnet name,
-    and "Exported ..." is what callers take as success. On success the default export also refreshes
+    does not exist. Needs no settings at all: without the Tailscale ones the runners leave Tailscale out.
+    Refused, naming the fields, when only some of those are set, since "Exported ..." is what callers take as
+    success. On success the default export also refreshes
     yoga_legacy_runner_copies(), and every export writes local_mcp_bridge.json next to the runners.
     Returns True only when the file was written.
     """
@@ -3014,11 +3025,11 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
               'folder, then re-run `python -X utf8 scripts/colab_kernel.py --runners-only`. '
               'Optional app: https://github.com/incredible404-rgb/Colab-yoga')
         return False
-    missing = [f for f in REQUIRED if is_placeholder(config.get(f))]
+    config, missing = runner_config(config)
     if missing:
         print(f'Refused to export Colab-yoga runners: missing {", ".join(missing)} (empty or still a <YOUR_...> '
-              'placeholder in .secrets.json / environment). Fill them in, then re-run '
-              '`python -X utf8 scripts/colab_kernel.py --runners-only`.', file=sys.stderr)
+              'placeholder in .secrets.json / environment). Fill them in, or leave all of the Tailscale values out, then '
+              're-run `python -X utf8 scripts/colab_kernel.py --runners-only`.', file=sys.stderr)
         return False
     if create:
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -3054,11 +3065,11 @@ def export_yoga_runners(config: dict, out_path: Path | None = None) -> bool:
                 'code': cell,
             }
     text = json.dumps(runners, ensure_ascii=False, indent=2) + '\n'
-    dst.write_text(text, encoding='utf-8', newline='')
+    _write_whole(dst, text)
     print('Exported Colab-yoga runners to:', dst)
     for copy in ([] if out_path else yoga_legacy_runner_copies(dst)):
         try:
-            copy.write_text(text, encoding='utf-8', newline='')
+            _write_whole(copy, text)
             print('Refreshed older Colab-yoga runners copy:', copy)
         except OSError as err:
             print(f'Could not refresh older Colab-yoga runners copy {copy}: {err}', file=sys.stderr)
@@ -3119,8 +3130,8 @@ def main():
         refused = False
         if '--sanitized' not in args:
             cfg, _, _, sources = load_config([])
-            # A missing Colab-yoga install is a normal skip; only a refusal over unset required values is a failure.
-            refused = bool(missing_required(sources)) and (_yoga_dir_created_on_demand()
+            # A missing Colab-yoga install is a normal skip; only a refusal over half-set Tailscale values is a failure.
+            refused = bool(runner_config(cfg)[1]) and (_yoga_dir_created_on_demand()
                                                            or yoga_runners_path().parent.exists())
             export_yoga_runners(cfg)
     return 1 if refused else 0

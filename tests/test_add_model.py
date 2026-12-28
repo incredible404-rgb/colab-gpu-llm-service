@@ -12,7 +12,6 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import add_model as am
 import colab_kernel as ck
 import gguf_remote as gguf
@@ -374,7 +373,7 @@ class AddTests(AddModelCase):
         self.assertIn("SPEC.get('context') or 500000", src)
 
     def test_a_qwen4_template_gets_the_four_levels(self):
-        from test_colab_kernel import QWEN4_HEADER
+        from tests.test_colab_kernel import QWEN4_HEADER
         self.assertEqual(am.template_family(QWEN4_HEADER), 'qwen4')
 
     def test_the_table_that_stays_in_memory_and_the_built_in_draft_head(self):

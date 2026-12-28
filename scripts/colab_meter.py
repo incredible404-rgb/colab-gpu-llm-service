@@ -4,7 +4,7 @@
     python scripts/colab_meter.py start [-s NAME] [-g GPU]
     python scripts/colab_meter.py stop  [-s NAME] [--all]
 
-All account data comes from Colab's /tun/m endpoints through colab_sync (a signed-in Colab tab in Edge, via
+All account data comes from Colab's /tun/m endpoints through colab_sync (a signed-in Colab tab via
 BrowserMCP, Playwriter or playwright-cli). Meter state lives in .colab-meter-state.json next to this repo's README.
 
 Two-track bill printed by `stop`:

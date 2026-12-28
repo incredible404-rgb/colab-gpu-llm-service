@@ -200,10 +200,11 @@ def measure_keepalive(run_locked) -> list[dict]:
         light, full, cpu_batch = [], [], []
         with tempfile.TemporaryDirectory(prefix="colab-bench-ka-") as raw_td:
             home = Path(raw_td); (home / ".config/colab-cli").mkdir(parents=True)
-            local = types.SimpleNamespace(endpoint="ep", token="t", url="u", token_expires_at=None, kernel_id="k", session_id="s")
+            local = types.SimpleNamespace(endpoint="ep", token="t", url="u", token_expires_at=None, kernel_id="k", session_id="s", accelerator="G4")
             store, client = mock.Mock(), mock.Mock(colab_domain="https://colab.example")
             store.get.return_value = local
             client.session.credentials = None
+            client.get_consumption_user_info.return_value = types.SimpleNamespace(consumption_rate_hourly=12.0, assignments_count=1)
             client.session.get.return_value = types.SimpleNamespace(status_code=200)
             client.list_assignments.return_value = [types.SimpleNamespace(endpoint="ep", runtime_proxy_info=types.SimpleNamespace(token="t", url="u"))]
             fake_state = types.SimpleNamespace(store=store, client=client, get_session=lambda name, **kw: local)
@@ -222,10 +223,10 @@ def measure_keepalive(run_locked) -> list[dict]:
                     if len(sleeps) >= 60: raise _Done()
                 with mock.patch.object(ka, "_import_colab", return_value=(Exception, lambda: fake_state, lambda l, i: None, None)), \
                         mock.patch("pathlib.Path.home", return_value=home), \
-                        mock.patch.dict(os.environ, {"TAILNET_FQDN": SYN_CFG["tailnet_fqdn"], "LLAMA_API_KEY": "k", "COLAB_KEEPALIVE_BEAT": ""}), \
+                        mock.patch.dict(os.environ, {"TAILNET_FQDN": SYN_CFG["tailnet_fqdn"], "LLAMA_API_KEY": "k", "COLAB_KEEPALIVE_BEAT": "", "COLAB_LLM_HOME": raw_td}), \
                         mock.patch.object(ka.secrets_config, "SECRETS_FILE", home / "no-secrets.json"), \
                         mock.patch.object(ka, "InProcessBeat", SimBeat), mock.patch.object(ka.requests, "Session", side_effect=FakeSess), \
-                        mock.patch.object(ka, "_stop_local_mcp"), mock.patch.object(ka, "_stop_session"), \
+                        mock.patch.object(ka, "_stop_local_mcp"), mock.patch.object(ka, "open_address", return_value=None), \
                         mock.patch.object(ka, "delete_schtask"), mock.patch.object(ka.time, "sleep", side_effect=fake_sleep), \
                         mock.patch.object(ka.time, "monotonic", side_effect=lambda: clock["now"]):
                     c0 = time.process_time()
@@ -241,11 +242,11 @@ def measure_keepalive(run_locked) -> list[dict]:
 
 def measure_tests(run_locked) -> list[dict]:
     walls, self_ms, diffs, counts = [], [], [], []
-    cmd = [sys.executable, "-X", "utf8", "-m", "unittest", "discover", "-p", "test_*.py"]
+    cmd = [sys.executable, "-X", "utf8", "-m", "unittest"]
     with tempfile.TemporaryDirectory(prefix="colab-bench-tests-") as raw_td:
         env = make_sandbox_env(Path(raw_td))
         for idx in range(3):
-            if (item := run_locked(f"4.tests.run{idx + 1}", lambda: _cli_ms(cmd, env, cwd=SCRIPTS))) is None:
+            if (item := run_locked(f"4.tests.run{idx + 1}", lambda: _cli_ms(cmd, env, cwd=ROOT))) is None:
                 continue
             wall_ms, proc = item
             m = re.search(r"Ran (\d+) tests in ([0-9.]+)s", proc.stderr + "\n" + proc.stdout)

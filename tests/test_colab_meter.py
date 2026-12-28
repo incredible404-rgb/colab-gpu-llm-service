@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 import colab_meter as meter  # noqa: E402
 
 CLEAN = {'assignmentsCount': 0, 'consumptionRateHourly': 0, 'currentBalance': 90.0, 'eligibleGpus': ['G4'], 'assignments': []}

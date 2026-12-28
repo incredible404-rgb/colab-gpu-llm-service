@@ -30,20 +30,20 @@ the assignment is gone and this process exits. The endpoint and the runtime
 proxy token (about 1 h) are refreshed from GET /tun/m/assignments each cycle.
 OAuth access tokens are refreshed and saved to the colab CLI's OS keyring entry.
 
-Idle stop (default 45 min) uses llama-server /slots: is_processing, a move in
-n_past/n_decoded, or an explicit last-request timestamp if the build has one.
-Until /slots has answered once, that clock is paused (download/load is not
-idle); if it never answers within the same limit, the session is stopped so a
-failed boot cannot burn CU until the 24 h cap.
+When the machine is released is the choice on file for it (machine_files: unused for so many minutes, at a set
+time, or by hand only), read again every minute; the idle minutes given on the command line are for a machine
+without one. Use is what the server's /slots shows: a request in progress, a token counter that moved, a new
+request stamp; Strata's /v1/status where its /slots carries no stamp. The beat reads them inside the VM; the way
+over the tailnet is taken only when a beat brings nothing. While a model is being loaded onto it the
+machine counts as used. Until the server first answers, the idle minutes run from the start.
 
-Colab-yoga (optional tray app) manages the same runtime with its own idle timer. The beat code
-therefore also reads its status at http://127.0.0.1:7860/health inside the VM (2 s limit,
-failure ignored) and prints one YOGA_STATUS line. A model download or VRAM load in progress, or
-an idle countdown that went up since the last reading (someone pressed "extend"), counts as
-activity for both clocks above. Without Colab-yoga there is no such line and nothing changes.
+Colab-yoga, when installed, serves the same runtime. The beat therefore also reads its status at
+http://127.0.0.1:7860/health inside the VM (2 s limit, failure ignored). A model download or VRAM load in
+progress, or an idle countdown that went up since the last reading (someone pressed "extend"), counts as use.
 
-The tailnet name and API key come from secrets_config.load_config, the loader `start` uses:
-a <YOUR_...> placeholder in .secrets.json is skipped in favour of the environment variable.
+This process also serves the local address (colab_forward) and notes what the machine has used.
+
+Settings come from secrets_config.load_config, the loader `start` uses; none of them is required.
 """
 from __future__ import annotations
 
@@ -58,32 +58,58 @@ from pathlib import Path
 
 import requests
 
-# Imported before _import_colab() takes this directory off sys.path (scripts/colab_cli.py would shadow the package).
+import colab_account
+import colab_forward
+import colab_path
+import colab_service
+import machine_files
 import secrets_config
 from colab_path import find_colab
 
 FOUR_XX_LIMIT = 2
 PING_INTERVAL_S = 60
+RATE_INTERVAL_S = 300
 BEAT_INTERVAL_S = 30
 BEAT_TIMEOUT_S = 60
 BEAT_FAIL_LOG_EVERY = 10
 # One short execution. Everything lives inside a function so the kernel's globals (the notebook cell shares
 # them) gain only the name _keepalive_beat. The Colab-yoga read never raises and is capped at 2 s per step.
-BEAT_CODE = (
-    "def _keepalive_beat():\n"
-    "    import json, time, urllib.request\n"
-    "    with open('/content/.keepalive_beat', 'w') as f:\n"
-    "        f.write(str(time.time()))\n"
-    "    try:\n"
-    "        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
-    "        data = json.load(opener.open('http://127.0.0.1:7860/health', timeout=2))\n"
-    "        keys = ('idle_remaining_seconds', 'is_downloading', 'is_loading_vram')\n"
-    "        print('YOGA_STATUS ' + json.dumps({k: data.get(k) for k in keys}))\n"
-    "    except Exception:\n"
-    "        pass\n"
-    "_keepalive_beat()\n"
-)
+# KEY is the notebook cell's own variable: a server that was given a key wants it for /slots.
+BEAT_CODE = '''\
+def _keepalive_beat():
+    import json, time, urllib.request
+    with open('/content/.keepalive_beat', 'w') as f:
+        f.write(str(time.time()))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    def get(url):
+        headers = {'Authorization': 'Bearer ' + str(globals().get('KEY') or 'local')}
+        return json.load(opener.open(urllib.request.Request(url, headers=headers), timeout=2))
+    try:
+        data = get('http://127.0.0.1:7860/health')
+        print('YOGA_STATUS ' + json.dumps({k: data.get(k) for k in ('idle_remaining_seconds', 'is_downloading', 'is_loading_vram')}))
+    except Exception:
+        pass
+    llm = {}
+    for name, path in (('health', '/health'), ('models', '/v1/models'), ('slots', '/slots'), ('status', '/v1/status')):
+        try:
+            llm[name] = get('http://127.0.0.1:8081' + path)
+        except Exception:
+            if name == 'health':
+                break
+    if llm:
+        slots = llm.get('slots')
+        if isinstance(slots, dict):
+            slots = slots.get('slots') or slots.get('data')
+        keys = ('is_processing', 'n_past', 'n_decoded', 'n_prompt_tokens', 'id_task', 'last_request_time', 't_last_used', 'last_used')
+        print('LLM_STATUS ' + json.dumps({
+            'loaded': (llm['health'] or {}).get('loaded') is not False,
+            'model': next((m.get('id') for m in (llm.get('models') or {}).get('data') or []), None),
+            'slots': None if slots is None else [{k: s[k] for k in keys if k in s} for s in slots],
+            'activity': (llm.get('status') or {}).get('activity')}))
+_keepalive_beat()
+'''
 YOGA_PREFIX = 'YOGA_STATUS '
+LLM_PREFIX = 'LLM_STATUS '
 YOGA_RESET_SLACK_S = 2  # the countdown only falls between readings; more than this above the last one is a reset
 CREATE_NO_WINDOW = 0x08000000
 MAX_HOURS = 24
@@ -192,8 +218,8 @@ def inference_active(slots, prev, status=None) -> tuple:
     return False, fp
 
 
-def parse_yoga_status(text) -> dict | None:
-    """The Colab-yoga reading from a beat's printed output (a str, or a list of nbformat outputs); None when absent."""
+def parse_beat(text, prefix: str) -> dict | None:
+    """One reading from a beat's printed output (a str, or a list of nbformat outputs); None when absent."""
     if isinstance(text, (list, tuple)):
         chunks = []
         for out in text:
@@ -202,13 +228,17 @@ def parse_yoga_status(text) -> dict | None:
                 chunks.append(''.join(part) if isinstance(part, list) else str(part))
         text = ''.join(chunks)
     for line in str(text or '').splitlines():
-        if line.startswith(YOGA_PREFIX):
+        if line.startswith(prefix):
             try:
-                data = json.loads(line[len(YOGA_PREFIX):])
+                data = json.loads(line[len(prefix):])
             except ValueError:
                 return None
             return data if isinstance(data, dict) else None
     return None
+
+
+def parse_yoga_status(text) -> dict | None:
+    return parse_beat(text, YOGA_PREFIX)
 
 
 def yoga_activity(status, prev_remaining) -> tuple:
@@ -250,13 +280,7 @@ def _paths(session: str):
 
 
 def _import_colab():
-    # scripts/colab_cli.py would shadow the installed colab_cli package, and a
-    # process that already imported that script keeps it in sys.modules.
-    here = Path(__file__).resolve().parent
-    sys.path = [p for p in sys.path if Path(p or '.').resolve() != here]
-    loaded = sys.modules.get('colab_cli')
-    if loaded is not None and not hasattr(loaded, '__path__'):
-        del sys.modules['colab_cli']
+    colab_path.prefer_official_package()
     from colab_cli.client import ColabRequestError
     from colab_cli.common import State, _apply_proxy_info
     from colab_cli.utils import get_status_code
@@ -379,6 +403,7 @@ class InProcessBeat:
         self.fails = 0
         self.exec_left = 0
         self.yoga = None  # Colab-yoga reading carried by the latest beat, None when it printed none
+        self.llm = None  # and the model server's
         self.disabled = os.environ.get('COLAB_KEEPALIVE_BEAT', '').strip().lower() == 'exec'
 
     def via(self) -> str:
@@ -439,24 +464,27 @@ class InProcessBeat:
         res = self._exec_beat(self.session, beat_file)
         return res[0], res[1], (res[2] if len(res) > 2 else '')
 
+    def _read(self, output) -> None:
+        self.yoga, self.llm = parse_beat(output, YOGA_PREFIX), parse_beat(output, LLM_PREFIX)
+
     def beat(self, beat_file: str) -> tuple:
-        """(ok, detail) for one beat; detail names the path that delivered it. self.yoga holds its Colab-yoga reading."""
-        self.yoga = None
+        """(ok, detail) for one beat; detail names the path that delivered it. self.yoga and self.llm hold its readings."""
+        self.yoga = self.llm = None
         if self.disabled or self.exec_left > 0:
             self.exec_left = max(0, self.exec_left - 1)
             ok, detail, text = self._run_exec(beat_file)
-            self.yoga = parse_yoga_status(text) if ok else None
+            self._read(text if ok else None)
             return ok, detail
         ok, detail, outputs = self._guarded()
         if ok:
             self.fails = 0
-            self.yoga = parse_yoga_status(outputs)
+            self._read(outputs)
             return ok, detail
         self.fails += 1
         if self.fails >= self.FALLBACK_AFTER:
             self.fails, self.exec_left = 0, self.FALLBACK_BEATS
         ok2, detail2, text = self._run_exec(beat_file)
-        self.yoga = parse_yoga_status(text) if ok2 else None
+        self._read(text if ok2 else None)
         return ok2, '%s; exec %s' % (detail, detail2)
 
 
@@ -478,6 +506,46 @@ def refresh_endpoint(state, session, current, apply_proxy):
     return endpoint
 
 
+def open_address(find_way, log):
+    """The local address (colab_forward), or None while another process has the port: tried again every minute."""
+    try:
+        return colab_forward.Forwarder(find_way).start()
+    except OSError as err:
+        log('local_address port=%d not opened: %s' % (colab_forward.PORT, err))
+        return None
+
+
+def chosen_keep(endpoint: str, before: machine_files.Keep, log) -> machine_files.Keep:
+    """The choice on file for this machine; the one before when there is none or it cannot be read."""
+    try:
+        return machine_files.load_keep(endpoint) or before
+    except (OSError, ValueError) as err:
+        log('keep choice not read, %s stays: %s' % (before, err))
+        return before
+
+
+def due(keep: machine_files.Keep, idle: float) -> str | None:
+    """Why the machine is to be released now, None while it is to be kept. idle: minutes without use."""
+    match keep:
+        case machine_files.Idle(minutes=limit):
+            return 'idle' if idle >= limit else None
+        case machine_files.Until(at=at):
+            return 'until' if time.time() >= at else None
+        case machine_files.Hold():
+            return None
+
+
+def release(endpoint: str, log) -> bool:
+    """Give the machine back. False when that is not confirmed: it still bills, so it stays kept and is tried again."""
+    try:
+        left = colab_account.release([endpoint])
+    except colab_account.AccountError as err:
+        left = [str(err)]
+    if left:
+        log('release_failed %s; trying again in a minute' % left[0])
+    return not left
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 3:
         sys.stderr.write('usage: colab_keepalive.py SESSION IDLE_MIN [spawn]\n')
@@ -494,20 +562,17 @@ def main(argv: list[str]) -> int:
             handle.write(time.strftime('%Y-%m-%d %H:%M:%S ') + msg + '\n')
 
     # Same loader as `start` (colab_cli._config): a placeholder copied from .secrets.example.json counts as unset,
-    # so an environment variable fills it in. A placeholder tailnet name would leave /slots unreachable and the
-    # never-up guard would stop a runtime somebody is using.
+    # so an environment variable fills it in.
     try:
         config = secrets_config.load_config([])[0]
     except SystemExit as err:
         log('keep_alive_stopped reason=invalid_secrets_json error=%s' % err)
         return 1
+    # Without a tailnet the beat alone says whether the model is used.
     fqdn, api_key = config['tailnet_fqdn'], config['api_key']
-    if secrets_config.is_placeholder(fqdn) or secrets_config.is_placeholder(api_key):
-        log('keep_alive_stopped reason=missing_tailnet_fqdn_or_api_key')
-        return 1
-    slots_url = 'http://%s:443/slots' % fqdn
+    slots_url = None if secrets_config.is_placeholder(fqdn) else 'http://%s:443/slots' % fqdn
     v1_status_url = 'http://%s:443/v1/status' % fqdn
-    slots_hdr = {'Authorization': 'Bearer ' + api_key}
+    slots_hdr = {'Authorization': 'Bearer ' + ('local' if secrets_config.is_placeholder(api_key) else api_key)}
 
     def save(**kw) -> None:
         payload = {'pid': os.getpid(), 'session': session, 'spawn': spawn, 'limit_min': idle_min, **kw}
@@ -524,12 +589,19 @@ def main(argv: list[str]) -> int:
             delete_schtask(session)
         return 1
     endpoint = local.endpoint
-    log('keep_alive_started pid=%d session=%s endpoint=%s spawn=%s idle_min=%s' % (
-        os.getpid(), session, endpoint, spawn, idle_min))
+    keep = chosen_keep(endpoint, machine_files.Idle(idle_min), log)
+    use = machine_files.load_use(endpoint) or machine_files.Use(
+        endpoint, getattr(local, 'accelerator', ''), time.time(), time.time())
+    rate, rate_read = 0.0, None
+    log('keep_alive_started pid=%d session=%s endpoint=%s spawn=%s keep=%s' % (
+        os.getpid(), session, endpoint, spawn, keep))
+    forwarder = open_address(lambda: colab_account.way_to(state.client, endpoint, colab_forward.MODEL_PORT), log)
     save(endpoint=endpoint, time=time.strftime('%Y-%m-%d %H:%M:%S'), pings=0,
-         last_result='starting', consecutive_4xx=0, idle_min=0.0, busy=None, server_seen=False)
+         last_result='starting', consecutive_4xx=0, idle_min=0.0, busy=None, server_seen=False,
+         keep=machine_files.keep_to_json(keep), model=None, loaded=False,
+         address=colab_forward.address() if forwarder else None)
     t0 = time.monotonic()
-    last_active = t0
+    last_active = last_read = t0
     server_seen = False
     prev_fp = None
     errors = 0
@@ -602,54 +674,64 @@ def main(argv: list[str]) -> int:
                     break
             else:
                 log('keep_alive_error n=%d result=transient detail=%s' % (pings, detail))
-            busy = None
-            try:
-                slots = slots_http.get(slots_url, headers=slots_hdr, timeout=10).json()
-                if isinstance(slots, dict):
-                    slots = slots.get('slots') or slots.get('data') or []
-                if slots:
-                    status_data = None
+            busy, slots, status_data = None, None, None
+            llm = beater.llm or {}
+            if llm.get('slots'):
+                slots, status_data = llm['slots'], {'activity': llm.get('activity')}
+            elif slots_url:  # the beat brought no reading: the way over the tailnet, where there is one
+                try:
+                    slots = slots_http.get(slots_url, headers=slots_hdr, timeout=10).json()
+                    if isinstance(slots, dict):
+                        slots = slots.get('slots') or slots.get('data') or []
                     if _needs_strata_status(slots):
-                        try:
-                            sr = slots_http.get(v1_status_url, headers=slots_hdr, timeout=5)
-                            if sr.status_code == 200:
-                                status_data = sr.json()
-                        except Exception:
-                            status_data = None
-                    active, prev_fp = inference_active(slots, prev_fp, status=status_data)
-                    server_seen = True
-                    busy = prev_fp[0]
-                    if active:
-                        last_active = time.monotonic()
-            except Exception:
-                pass
-            if server_seen:
-                idle = (time.monotonic() - last_active) / 60
-            else:
-                idle = 0.0
+                        sr = slots_http.get(v1_status_url, headers=slots_hdr, timeout=5)
+                        status_data = sr.json() if sr.status_code == 200 else None
+                except (OSError, ValueError):
+                    pass  # what was read before it failed still counts
+            if slots:
+                active, prev_fp = inference_active(slots, prev_fp, status=status_data)
+                server_seen, last_read = True, time.monotonic()
+                busy = prev_fp[0]
+                if active:
+                    last_active = time.monotonic()
+            if machine_files.is_loading(endpoint, colab_service._pid_alive):
+                last_active = time.monotonic()
+            # A server that cannot be read may be in use: its clock runs from the last reading, not the last use.
+            unused = (time.monotonic() - (last_active if slots or not server_seen else max(last_read, last_active))) / 60
+            idle = unused if server_seen else 0.0
+            if rate_read is None or cycle_start - rate_read >= RATE_INTERVAL_S:
+                try:
+                    account = state.client.get_consumption_user_info()
+                    rate = account.consumption_rate_hourly / max(1, account.assignments_count)
+                    rate_read = cycle_start
+                except Exception as err:
+                    log('keep_alive_error type=rate detail=%s' % str(err)[:200])
+            use.add(time.time(), rate, llm.get('model') if llm.get('loaded') else None)
+            machine_files.save_use(use)
+            keep = chosen_keep(endpoint, keep, log)
+            forwarder = forwarder or open_address(
+                lambda: colab_account.way_to(state.client, endpoint, colab_forward.MODEL_PORT), log)
             save(endpoint=endpoint, time=time.strftime('%Y-%m-%d %H:%M:%S'), pings=pings,
                  last_result=detail, consecutive_4xx=errors, idle_min=round(idle, 1),
-                 busy=busy, server_seen=server_seen, beats=beats, beat_fails=beat_fails)
-            if server_seen and idle >= idle_min:
-                exit_reason = 'idle'
-                log('keep_alive_stopped reason=idle idle_min=%.0f' % idle)
-                _stop_session(session, log)
-                break
-            if not server_seen and (time.monotonic() - last_active) / 60 >= idle_min:
-                exit_reason = 'server_never_up'
-                log('keep_alive_stopped reason=server_never_up boot_min=%.0f' % ((time.monotonic() - t0) / 60))
-                _stop_session(session, log)
-                break
+                 busy=busy, server_seen=server_seen, beats=beats, beat_fails=beat_fails,
+                 keep=machine_files.keep_to_json(keep), model=llm.get('model'), loaded=bool(llm.get('loaded')),
+                 address=colab_forward.address() if forwarder else None)
+            reason = due(keep, unused)
+            if reason == 'idle' and not server_seen:
+                reason = 'server_never_up'
             if time.monotonic() - t0 > MAX_HOURS * 3600:
-                exit_reason = 'max_hours'
-                log('keep_alive_stopped reason=max_hours')
-                _stop_session(session, log)
+                reason = 'max_hours'
+            if reason and release(endpoint, log):
+                exit_reason = reason
+                log('keep_alive_stopped reason=%s unused_min=%.0f' % (reason, unused))
                 break
             time.sleep(max(0.0, BEAT_INTERVAL_S - (time.monotonic() - cycle_start)))
     except Exception as err:
         log('crashed: %r' % err)
         raise
     finally:
+        if forwarder:
+            forwarder.stop()
         slots_http.close()
         beat_file.unlink(missing_ok=True)
         if spawn == 'schtasks':
@@ -668,19 +750,9 @@ def _stop_local_mcp(cfg: Path) -> None:
     launcher re-reads the pid from the authenticated health endpoint and refuses to kill a process it does
     not own; pid files left by earlier versions named a pid nobody verified, so they are only cleaned up here.
     """
-    from colab_cli import stop_local_mcp
-    stop_local_mcp()
+    colab_service.stop_local_mcp()
     (cfg / 'local-mcp.pid').unlink(missing_ok=True)
 
 
-def _stop_session(session: str, log) -> None:
-    log('idle guard running colab stop -s %s' % session)
-    subprocess.run([find_colab(), 'stop', '-s', session], capture_output=True, timeout=180,
-                   stdin=subprocess.DEVNULL, env={**os.environ, 'PYTHONIOENCODING': 'utf-8'})
-
-
 if __name__ == '__main__':
-    try:
-        sys.exit(main(sys.argv))
-    except Exception:
-        raise
+    sys.exit(main(sys.argv))

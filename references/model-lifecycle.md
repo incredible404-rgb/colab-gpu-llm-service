@@ -21,7 +21,7 @@ python -X utf8 scripts/add_model.py remove <slug>                 # 移除（自
    - **MTP 草稿头红线**：主 GGUF 内置 MTP 登记 `mtp_builtin: True` 与 `mtp_n_max`（`--spec-type draft-mtp`）。外置草稿由 `--model-draft` 独立加载，必须带齐 `token_embd.weight` 与 `output_norm.weight`（看 `--probe-hf` 的 `n_tensors`）。
    - **模板族（`template_family`）与转义红线**：`'qwen38_fn'`（剥离 Unsloth `high -> xhigh` 再打四档中文思考补丁）、`'qwen4'`（映射 `medium` 到原生 `high`）、`'gemma4'`（`enable_thinking` 默认改 true）、`'glm5_next'` / `'qwen35'` / `'nemotron'`。在 `colab_kernel.py` 的 `oneclick_code = f"""..."""` 中新增模板匹配字符串时，Jinja 里的 `\n` 必须写成 **4 个反斜杠 `\\\\n`**。
 2. **登记进 `MODELS`**：新增 `<slug>`（`base` 填最初基模 HF 仓库名供 Colab-yoga 归类），按需新增薄入口 `scripts/make_<name>_notebook.py` 与 `references/<name>.md`。`drive_key` 由 `generate_one` 自动注册并写入 `.secrets.json`，无需手改 `secrets_config.py`。
-3. **跑本地单测**：`cd scripts && python -X utf8 -m unittest discover -p "test_*.py" -v`（覆盖全部 `MODELS`/`ARCHIVED_MODELS` AST 语法、生产零探针、启动指纹、模板补丁与文档同步校验）。
+3. **跑本地单测**：`python -X utf8 -m unittest -v`（覆盖全部 `MODELS`/`ARCHIVED_MODELS` AST 语法、生产零探针、启动指纹、模板补丁与文档同步校验）。
 4. **一键生成并分发**：`python -X utf8 scripts/colab_kernel.py --all`（只导 Colab-yoga runners 用 `--runners-only`；runners 内自带 `engine`/`context`/`max_output`/`vision`/`reasoning` 元数据供 Magpie 原生插件 `magpie-colab-yoga` 在模型加载时动态读取，绝不改写 `providers.json`）。Colab 会话在跑时不要重跑生成；跑完 `git status` 确认无私有构建进暂存。
 
 ## 3. 归档与恢复

@@ -12,16 +12,17 @@ Open an issue first and say what you want to change. A new model, a new host pla
 
 ### What belongs here
 
-This repository is the general tool: deploying and running GGUF models on a paid Colab GPU. One person's use case stays out of it: personal prompts and presets, tools built for one kind of work, folders and account ids of one machine, debug logs. Keep those in your own private overlay and connect them through the settings in `.secrets.json` or environment variables (`webui_system_prompt`, `LOCAL_MCP_CWD`, `magpie_provider`, ...). Colab-yoga is a separate, optional project: the only link is the runners file this repository exports. `scripts/test_generic_repo.py` fails when a known personal marker comes back.
+This repository is the general tool: deploying and running GGUF models on a paid Colab GPU. One person's use case stays out of it: personal prompts and presets, tools built for one kind of work, folders and account ids of one machine, debug logs. Keep those in your own private overlay and connect them through the settings in `.secrets.json` or environment variables (`webui_system_prompt`, `LOCAL_MCP_CWD`, `magpie_provider`, ...). Colab-yoga is a separate, optional project: the only link is the runners file this repository exports. `tests/test_generic_repo.py` fails when a known personal marker comes back.
 
 ### Set up and test
 
-Python 3.10+ and `pip install requests`; everything else is standard library.
+Python 3.12+ and the official `google-colab-cli`; everything else is standard library.
 
 ```bash
 git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git
-cd colab-gpu-llm-service/scripts
-python -X utf8 -m unittest discover -p "test_*.py"
+cd colab-gpu-llm-service
+pip install "google-colab-cli==0.8.0"
+python -X utf8 -m unittest
 ```
 
 The tests are offline: they must not call Google, Colab, Hugging Face or Tailscale, and they must pass on both Windows and macOS. A test that only makes sense on one of them is skipped on the other with `unittest.skipIf`.
@@ -29,7 +30,7 @@ The tests are offline: they must not call Google, Colab, Hugging Face or Tailsca
 ### Pull requests
 
 - One topic per pull request, branched from `main`.
-- CI runs the tests on Windows and macOS. A pull request is merged when it is green and reviewed.
+- CI runs the tests on Windows. The maintainer runs them on a Mac, and the result shows on the commit as "mac". A pull request is merged when both pass and it is reviewed.
 - Add or update tests for behavior you change.
 - When behavior changes, update `README.md`, `README.en.md`, `SKILL.md` and `references/` in the same pull request.
 - Commit subjects follow `feat: ...`, `fix: ...`, `docs: ...`, `test: ...`.
@@ -57,16 +58,17 @@ Contributions are licensed under the license in [LICENSE](LICENSE).
 
 ### 什么该进这个仓库
 
-本仓库是通用工具：在付费 Colab GPU 上部署和运行 GGUF 模型。某一个人的用法不进来：个人提示词和预设、为某一类工作特制的工具、某台机器的目录和账号 id、调试日志。这些放在你自己的私有目录或仓库里，通过 `.secrets.json` 或环境变量里的设置项接入（`webui_system_prompt`、`LOCAL_MCP_CWD`、`magpie_provider` 等）。Colab-yoga 是独立的可选项目，两边唯一的衔接是本仓库导出的 runners 文件。已知的个人化标记再出现时，`scripts/test_generic_repo.py` 会失败。
+本仓库是通用工具：在付费 Colab GPU 上部署和运行 GGUF 模型。某一个人的用法不进来：个人提示词和预设、为某一类工作特制的工具、某台机器的目录和账号 id、调试日志。这些放在你自己的私有目录或仓库里，通过 `.secrets.json` 或环境变量里的设置项接入（`webui_system_prompt`、`LOCAL_MCP_CWD`、`magpie_provider` 等）。Colab-yoga 是独立的可选项目，两边唯一的衔接是本仓库导出的 runners 文件。已知的个人化标记再出现时，`tests/test_generic_repo.py` 会失败。
 
 ### 环境与测试
 
-Python 3.10+，`pip install requests`，其余都是标准库。
+Python 3.12+ 和官方的 `google-colab-cli`，其余都是标准库。
 
 ```bash
 git clone https://github.com/incredible404-rgb/colab-gpu-llm-service.git
-cd colab-gpu-llm-service/scripts
-python -X utf8 -m unittest discover -p "test_*.py"
+cd colab-gpu-llm-service
+pip install "google-colab-cli==0.8.0"
+python -X utf8 -m unittest
 ```
 
 测试是离线的：不得访问 Google、Colab、Hugging Face 或 Tailscale，并且要在 Windows 和 macOS 上都通过。只在其中一个系统上有意义的测试，在另一个上用 `unittest.skipIf` 跳过。
@@ -74,7 +76,7 @@ python -X utf8 -m unittest discover -p "test_*.py"
 ### Pull request
 
 - 一个 PR 只做一件事，从 `main` 拉分支。
-- CI 会在 Windows 和 macOS 上跑测试，通过并审过之后合并。
+- CI 在 Windows 上跑测试。Mac 上的由维护者来跑，结果会以「mac」显示在提交上。两边都通过并审过之后合并。
 - 行为有变时补上或更新测试。
 - 行为有变时，在同一个 PR 里更新 `README.md`、`README.en.md`、`SKILL.md` 和 `references/`。
 - 提交标题用 `feat: ...`、`fix: ...`、`docs: ...`、`test: ...`。

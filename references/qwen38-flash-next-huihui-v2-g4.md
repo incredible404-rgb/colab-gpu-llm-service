@@ -4,7 +4,7 @@
 
 | 项目 | 值 |
 |---|---|
-| slug / 生成脚本 | `qwen38-huihui-v2` / [`scripts/make_g4_huihui_v2_notebook.py`](../scripts/make_g4_huihui_v2_notebook.py) |
+| slug / 生成 Notebook | `qwen38-huihui-v2` / `python -X utf8 scripts/colab_kernel.py qwen38-huihui-v2` |
 | 笔记本 | [`notebooks/qwen3.8-flash-next-huihui-v2-g4-colab.ipynb`](../notebooks/qwen3.8-flash-next-huihui-v2-g4-colab.ipynb)（Drive ID 存 `.secrets.json` 的 `g4huihui_drive_id`） |
 | CLI 启动 | `python -X utf8 scripts/colab_cli.py start qwen38-huihui-v2`（或 `launch`） |
 | Magpie 模型 ID | `<magpie_provider>/Huihui-Qwen3.8-Flash-Next-abliterated-v2-UD-Q4_K_XL` |
