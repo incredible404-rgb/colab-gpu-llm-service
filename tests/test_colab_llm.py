@@ -130,13 +130,18 @@ class RentTests(HomeCase):
         self.colab.machines['x'] = 'gpu-t4-browser'
         code, answer = self.run_cli('up', 'gemma4-31b', load=1)
         self.assertEqual((code, answer['code']), (1, 'start_failed'))
+        self.assertIn('gpu-t4-browser', answer['error'])  # which goes on billing
         self.assertEqual(list(self.colab.machines.values()), ['gpu-t4-browser'])
 
     def test_a_failed_up_says_when_the_machine_still_bills_and_leaves_its_keeper(self):
-        self.colab.kept.add('gpu-g4-1')
-        _, answer = self.run_cli('up', 'gemma4-31b', load=1)
-        self.assertIn('gpu-g4-1', answer['error'])
-        self.assertEqual(self.stopped, [])
+        for how in (self.colab.kept, self.colab.ignored):
+            with self.subTest(refused=how is self.colab.kept):
+                self.colab.machines, self.colab.asked = {}, []
+                how.add('gpu-g4-1')
+                _, answer = self.run_cli('up', 'gemma4-31b', load=1)
+                self.assertIn('gpu-g4-1', answer['error'])
+                self.assertEqual(self.stopped, [])
+                how.clear()
 
     def test_another_model_goes_to_the_machine_that_is_there(self):
         """The session file is a dict; read as a list, the machine was never found and a second one was rented."""
@@ -148,6 +153,15 @@ class RentTests(HomeCase):
         self.assertEqual(session, 'easycolab')
         compile(script, 'switch', 'exec')
         self.assertIn('shutil.rmtree(old_root', script)  # two large models do not fit on one disk
+
+    def test_a_model_that_is_served_already_is_left_alone(self):
+        import requests
+        served = types.SimpleNamespace(json=lambda: {'data': [{'id': 'Gemma-4-31B-it-ARA-Heretic-Q8_0'}]})
+        with mock.patch.object(requests, 'get', return_value=served), contextlib.redirect_stdout(io.StringIO()) as said, \
+                mock.patch('os.kill', side_effect=AssertionError('the server was stopped')), \
+                mock.patch.object(subprocess, 'getoutput', side_effect=AssertionError('the switch went on')):
+            exec(compile(service.switch_setup('gemma4-31b', service._config()), 'switch', 'exec'), {})
+        self.assertIn('Gemma-4-31B-it-ARA-Heretic-Q8_0', said.getvalue())
 
     def test_two_at_once_do_not_rent_two(self):
         import filelock
@@ -163,13 +177,16 @@ class RentTests(HomeCase):
         self.assertEqual((code, self.colab.asked), (1, []))
 
     def test_down_releases_its_own_and_others_only_when_told(self):
+        train = account.rent('G4', 'train').endpoint  # as `colab new -s train` leaves it: a name, but no note of ours
+        (self.home / 'use' / (train + '.json')).unlink()
         self.colab.machines['x'] = 'gpu-browser'
         self.assertEqual(self.run_cli('down')[1]['code'], 'not_ours')
+        self.assertEqual(len(self.colab.machines), 2)
         self.colab.machines = {}
         account.rent('G4', 'mine')
         self.colab.machines['x'] = 'gpu-browser'
         code, answer = self.run_cli('down')
-        self.assertEqual((code, answer['released'], self.stopped), (0, ['gpu-g4-1'], ['mine']))
+        self.assertEqual((code, answer['released'], self.stopped), (0, ['gpu-g4-2'], ['mine']))
         self.assertEqual(list(self.colab.machines.values()), ['gpu-browser'])
         self.assertIsNone(self.state.store.get('mine'))
         self.assertEqual(self.run_cli('down', '--all')[0], 0)

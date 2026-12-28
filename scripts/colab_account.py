@@ -242,6 +242,7 @@ def _take(name: str, gpu: str, shape, answer) -> Machine:
     except BaseException:
         release([answer.endpoint])
         raise
+    machine_files.save_use(machine_files.Use(answer.endpoint, gpu, time.time(), time.time()))  # it is ours
     other = _there(gpu, answer.endpoint)
     if other:
         left = release([answer.endpoint])
@@ -331,9 +332,10 @@ def rent(gpu: str, name: str, wait_s: float = 0, told=lambda attempt, waited_s, 
 
 
 def release(endpoints: list[str]) -> list[str]:
-    """Give these machines back; returns those Colab did not confirm. Touches no other machine."""
-    state, left = _state(), list(dict.fromkeys(endpoints))
-    for pause in (0, 1.0):
+    """Give these machines back; returns those the account still has afterwards. Touches no other machine."""
+    state, wanted = _state(), list(dict.fromkeys(endpoints))
+    left = wanted
+    for pause in (0, 1, 2, 3):  # the list of machines can lag behind a release
         if not left:
             break
         time.sleep(pause)
@@ -341,15 +343,16 @@ def release(endpoints: list[str]) -> list[str]:
         for endpoint in left:
             try:
                 state.client.unassign(endpoint)
-            except Exception:
+            except Exception:  # also when it is gone already: the account says which
                 failed.append(endpoint)
-        left = failed
-    if left:  # an error can also mean that the machine was gone already
-        with contextlib.suppress(AccountError):
+        try:
             held = {m.endpoint for m in _machines()}
+        except AccountError:
+            left = failed  # it cannot be asked: what Colab answered to each has to do
+        else:
             left = [e for e in left if e in held]
     for name, session in state.store.list().items():
-        if session.endpoint in endpoints and session.endpoint not in left:
+        if session.endpoint in wanted and session.endpoint not in left:
             state.store.remove(name)
     return left
 

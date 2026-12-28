@@ -89,11 +89,11 @@ def _machine(m: colab_account.Machine) -> dict:
     """One machine as `status` reports it. What only the keep-alive process knows is null without one."""
     session = next((n for n in m.names if service._keepalive_running(n)), None)
     kept = service.keepalive_state(session) if session else None
-    yoga = not kept and any(n in service.YOGA_SESSION_NAMES for n in m.names)
+    yoga = any(n in service.YOGA_SESSION_NAMES for n in m.names)
     use = machine_files.load_use(m.endpoint)
     seen = kept or {}
     return {'id': m.endpoint, 'gpu': m.gpu, 'session': session or m.name,
-            'kept_by': 'colab-llm' if kept else 'colab-yoga' if yoga else None,
+            'kept_by': 'colab-llm' if kept else 'colab-yoga' if yoga else None, 'ours': bool(use) and not yoga,
             'model': seen.get('model'), 'loaded': seen.get('loaded'), 'busy': seen.get('busy'),
             'idle_minutes': seen.get('idle_min'), 'keep': seen.get('keep'), 'address': seen.get('address'),
             'units': round(use.units, 2) if use else None, 'since': use.started if use else None}
@@ -255,17 +255,18 @@ def cmd_up(args) -> dict:
         return {'ok': True, 'dry_run': True, 'model': slug, 'gpu': args.gpu, 'reuses': bool(same), 'download_gb': round(size, 1),
                 'script_bytes': len(code), 'balance': s['balance']}
     failed = service.cmd_start(slug, args.gpu, machine_files.DEFAULT_IDLE_MIN, False, False, wait_s=wait_s, keep=keep)
-    there = [m for m in status()['machines'] if m['gpu'] == args.gpu and m['session']]
+    there = status()['machines']
     if failed:
         raise Failed('start_failed', tr('没有启动成功，原因在上面的输出里。', 'It did not start; the output above says why. ')
-                     + (tr('机器还在计费：%s。不要了就运行 colab-llm down。', 'The machine still bills: %s. Run colab-llm down if you do not want it.')
+                     + (tr('账号上还在计费的机器：%s。不要了就运行 colab-llm down <编号>。', 'Still billing on this account: %s. Run colab-llm down <id> for one you do not want.')
                         % ', '.join(m['id'] for m in there) if there else tr('没有机器在计费。', 'No machine is billing.')))
-    return _connection(there[0], args, spec['alias'])  # the keeper's note is up to a minute old
+    used = next(m for m in there if m['gpu'] == args.gpu and m['session'])
+    return _connection(used, args, spec['alias'])  # the keeper's note is up to a minute old
 
 
 def _one(machines: list[dict], wanted: str | None) -> dict:
     """The machine named, or without a name the only one that is colab-llm's own."""
-    found = [m for m in machines if (wanted in (m['id'], m['session']) if wanted else m['session'] and m['kept_by'] != 'colab-yoga')]
+    found = [m for m in machines if (wanted in (m['id'], m['session']) if wanted else m['ours'])]
     if len(found) == 1:
         return found[0]
     if not found and not wanted and machines:

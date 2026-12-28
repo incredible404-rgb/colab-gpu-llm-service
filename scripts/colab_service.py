@@ -614,8 +614,11 @@ def switch_setup(slug: str, config: dict) -> str:
     payload = {s: {'root_dir': m['root_dir']} for s, m in ALL_MODELS.items()}
     payload[slug].update(alias=ALL_MODELS[slug]['alias'], min_vram_mib=ALL_MODELS[slug]['min_vram_mib'],
                          code=headless_setup(slug, config, 0))
-    return (SWITCH_TEMPLATE.replace('__DEFAULT__', repr(slug)).replace('__OPTIONS__', json.dumps([slug]))
-            .replace('__PAYLOAD__', repr(payload)))
+    # The cell leaves a model alone that is served already and that this kernel loaded. Colab-yoga loads outside the
+    # kernel, so the name the server gives has to do.
+    ours = "if globals().get('SPEC', {}).get('slug') != %r:\n    SPEC = {'slug': %r}\n" % (slug, slug)
+    return ours + (SWITCH_TEMPLATE.replace('__DEFAULT__', repr(slug)).replace('__OPTIONS__', json.dumps([slug]))
+                   .replace('__PAYLOAD__', repr(payload)))
 
 
 def notebook_path(slug: str) -> Path:
