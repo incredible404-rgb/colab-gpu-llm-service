@@ -17,13 +17,13 @@ from unittest import mock
 
 import requests
 
-import colab_cli
+import colab_service
 import colab_keepalive as ka
 
 
 def setUpModule():
     # Lifecycle integration has its own isolated tests; these offline suites must not stop the user's bridge.
-    patcher = mock.patch.object(colab_cli, 'local_mcp', return_value={'ok': True})
+    patcher = mock.patch.object(colab_service, 'local_mcp', return_value={'ok': True})
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
 
@@ -151,8 +151,9 @@ class KernelBeatTests(unittest.TestCase):
                 mock.patch('urllib.request.build_opener', return_value=opener), \
                 contextlib.redirect_stdout(output):
             exec(compile(ka.BEAT_CODE, '<keeper-beat>', 'exec'), {})
-        self.assertEqual(opener.open.call_args.args[0], 'http://127.0.0.1:7860/health')
-        reported = json.loads(output.getvalue().removeprefix('YOGA_STATUS '))
+        self.assertIn('http://127.0.0.1:7860/health', [c.args[0].full_url for c in opener.open.call_args_list])
+        self.assertFalse(any('7860/api' in c.args[0].full_url for c in opener.open.call_args_list))
+        reported = json.loads(output.getvalue().splitlines()[0].removeprefix('YOGA_STATUS '))
         self.assertEqual(reported, {key: payload[key] for key in
                                    ('idle_remaining_seconds', 'is_downloading', 'is_loading_vram')})
 
@@ -250,7 +251,7 @@ class DaemonLoopTests(unittest.TestCase):
     """Drive main() for a few simulated minutes with every outside call faked."""
 
     def _run(self, *, log_preload=b'', idle_min=0.5, in_process=False, secrets_json=None, env_extra=None,
-             beat_fn=None, slots_error=None):
+             beat_fn=None, slots_error=None, release_fails=False, stops=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
@@ -259,12 +260,13 @@ class DaemonLoopTests(unittest.TestCase):
         if log_preload:
             (cfg / 'keepalive-s.log').write_bytes(log_preload)
         local = types.SimpleNamespace(endpoint='ep', token='t', url='u', token_expires_at=None,
-                                      kernel_id='k', session_id='sid')
+                                      kernel_id='k', session_id='sid', accelerator='G4')
         store = mock.Mock()
         store.get.return_value = local
         client = mock.Mock(colab_domain='https://colab.example')
         client.session.credentials = None
         client.session.get.return_value = types.SimpleNamespace(status_code=200)
+        client.get_consumption_user_info.return_value = types.SimpleNamespace(consumption_rate_hourly=12.0, assignments_count=1)
         client.list_assignments.return_value = [
             types.SimpleNamespace(endpoint='ep', runtime_proxy_info=types.SimpleNamespace(token='t', url='u'))]
         fake_state = types.SimpleNamespace(store=store, client=client, get_session=lambda name, **kw: local)
@@ -286,7 +288,7 @@ class DaemonLoopTests(unittest.TestCase):
             return slots
 
         beats = []
-        stops = []
+        stops = [] if stops is None else stops
 
         def apply_proxy(local_, info):
             local_.token, local_.url = info.token, info.url
@@ -297,7 +299,7 @@ class DaemonLoopTests(unittest.TestCase):
         if secrets_json is not None:
             secrets_file.parent.mkdir(parents=True)
             secrets_file.write_text(json.dumps(secrets_json), encoding='utf-8')
-        env = {'TAILNET_FQDN': 'qwen.example.ts.net', 'LLAMA_API_KEY': 'k',
+        env = {'TAILNET_FQDN': 'qwen.example.ts.net', 'LLAMA_API_KEY': 'k', 'COLAB_LLM_HOME': str(home / 'notes'),
                'COLAB_KEEPALIVE_BEAT': '' if in_process else 'exec', **(env_extra or {})}
         with mock.patch.object(ka.secrets_config, 'SECRETS_FILE', secrets_file), \
              mock.patch('pathlib.Path.home', return_value=home), \
@@ -305,8 +307,9 @@ class DaemonLoopTests(unittest.TestCase):
              mock.patch.object(ka, '_import_colab', return_value=(Exception, lambda: fake_state, apply_proxy, None)), \
              mock.patch.object(ka, 'kernel_beat', side_effect=lambda s, f: beats.append(clock['now']) or (
                  beat_fn(len(beats)) if beat_fn else (True, 'rc0'))), \
-             mock.patch.object(ka, '_stop_session', side_effect=lambda s, log: stops.append(s)), \
+             mock.patch.object(ka.colab_account, 'release', side_effect=lambda eps: stops.append(eps) or (eps if release_fails else [])), \
              mock.patch.object(ka, '_stop_local_mcp'), \
+             mock.patch.object(ka, 'open_address', return_value=None), \
              mock.patch.object(ka.requests, 'Session', side_effect=make_session), \
              mock.patch.object(ka.requests, 'get', side_effect=AssertionError('slots must use the shared session')), \
              mock.patch.object(ka.time, 'sleep', side_effect=fake_sleep), \
@@ -323,7 +326,7 @@ class DaemonLoopTests(unittest.TestCase):
         self.assertEqual(len(run.sessions), 1)
         self.assertEqual(run.slots.get.call_count, 2)
         run.slots.close.assert_called_once()
-        self.assertEqual(run.stops, ['s'])  # idle guard fired once the unchanged /slots sample aged past 0.5 min
+        self.assertEqual(run.stops, [['ep']])  # idle guard fired once the unchanged /slots sample aged past 0.5 min
         run.store.add.assert_not_called()  # proxy token/url never changed
         self.assertFalse((run.cfg / 'keepalive-s.json').exists())
         self.assertFalse((run.cfg / 'keepalive-s-beat.py').exists())
@@ -454,58 +457,58 @@ class InProcessBeatTests(unittest.TestCase):
 class CliStartupAndProbeTests(unittest.TestCase):
     def test_importing_colab_cli_loads_no_heavy_modules(self):
         probe = (
-            'import sys; sys.path.insert(0, %r); import colab_cli; '
+            'import sys; sys.path.insert(0, %r); import colab_service; '
             'print(sorted(m for m in ("requests", "colab_kernel", "secrets_config", "sqlite3") if m in sys.modules))'
-            % str(Path(colab_cli.__file__).resolve().parent))
+            % str(Path(colab_service.__file__).resolve().parent))
         out = subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True, check=True).stdout.strip()
         self.assertEqual(out, '[]')
 
     def test_lazy_attributes_still_resolve_for_importers(self):
         import colab_kernel
-        self.assertIs(colab_cli.ALL_MODELS, colab_kernel.ALL_MODELS)
-        self.assertIs(colab_cli.MODELS, colab_kernel.MODELS)
-        self.assertIs(colab_cli.requests, requests)
-        self.assertTrue(callable(colab_cli.load_config))
-        self.assertIsInstance(colab_cli.FIELDS, dict)
+        self.assertIs(colab_service.ALL_MODELS, colab_kernel.ALL_MODELS)
+        self.assertIs(colab_service.MODELS, colab_kernel.MODELS)
+        self.assertIs(colab_service.requests, requests)
+        self.assertTrue(callable(colab_service.load_config))
+        self.assertIsInstance(colab_service.FIELDS, dict)
         with self.assertRaises(AttributeError):
-            colab_cli.no_such_attribute
+            colab_service.no_such_attribute
 
     def test_unknown_slug_lists_choices(self):
         with self.assertRaises(SystemExit) as ctx:
-            colab_cli.main(['start', 'no-such-model'])
+            colab_service.main(['start', 'no-such-model'])
         self.assertIn('qwen38-huihui-v2', str(ctx.exception))
 
     def test_pid_alive_without_spawning_a_process(self):
-        with mock.patch.object(colab_cli.subprocess, 'run', side_effect=AssertionError('tasklist must not run')):
-            self.assertTrue(colab_cli._pid_alive(os.getpid()))
-            self.assertFalse(colab_cli._pid_alive(0))
-            self.assertFalse(colab_cli._pid_alive(-5))
-            self.assertFalse(colab_cli._pid_alive(2 ** 22 + 12345))
+        with mock.patch.object(colab_service.subprocess, 'run', side_effect=AssertionError('tasklist must not run')):
+            self.assertTrue(colab_service._pid_alive(os.getpid()))
+            self.assertFalse(colab_service._pid_alive(0))
+            self.assertFalse(colab_service._pid_alive(-5))
+            self.assertFalse(colab_service._pid_alive(2 ** 22 + 12345))
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
         try:
-            self.assertTrue(colab_cli._pid_alive(child.pid))
+            self.assertTrue(colab_service._pid_alive(child.pid))
         finally:
             child.kill()
             child.wait()
-        self.assertFalse(colab_cli._pid_alive(child.pid))
+        self.assertFalse(colab_service._pid_alive(child.pid))
 
     def test_pid_alive_falls_back_to_tasklist(self):
         done = subprocess.CompletedProcess([], 0, stdout='python.exe  4242 Console  1  9,000 K\n', stderr='')
-        with mock.patch.object(colab_cli.os, 'name', 'nt'), \
-             mock.patch.object(colab_cli, '_win_pid_alive', side_effect=OSError('no ctypes')), \
-             mock.patch.object(colab_cli.subprocess, 'run', return_value=done) as run:
-            self.assertTrue(colab_cli._pid_alive(4242))
-            self.assertFalse(colab_cli._pid_alive(77))
+        with mock.patch.object(colab_service.os, 'name', 'nt'), \
+             mock.patch.object(colab_service, '_win_pid_alive', side_effect=OSError('no ctypes')), \
+             mock.patch.object(colab_service.subprocess, 'run', return_value=done) as run:
+            self.assertTrue(colab_service._pid_alive(4242))
+            self.assertFalse(colab_service._pid_alive(77))
         self.assertEqual(run.call_args.args[0][:3], ['tasklist', '/FI', 'PID eq 77'])
 
     def test_posix_pid_alive_treats_eperm_as_alive(self):
         import errno
-        with mock.patch.object(colab_cli.os, 'name', 'posix'), \
-             mock.patch.object(colab_cli.os, 'kill', side_effect=OSError(errno.EPERM, 'Operation not permitted')):
-            self.assertTrue(colab_cli._pid_alive(4242))
-        with mock.patch.object(colab_cli.os, 'name', 'posix'), \
-             mock.patch.object(colab_cli.os, 'kill', side_effect=OSError(errno.ESRCH, 'No such process')):
-            self.assertFalse(colab_cli._pid_alive(4242))
+        with mock.patch.object(colab_service.os, 'name', 'posix'), \
+             mock.patch.object(colab_service.os, 'kill', side_effect=OSError(errno.EPERM, 'Operation not permitted')):
+            self.assertTrue(colab_service._pid_alive(4242))
+        with mock.patch.object(colab_service.os, 'name', 'posix'), \
+             mock.patch.object(colab_service.os, 'kill', side_effect=OSError(errno.ESRCH, 'No such process')):
+            self.assertFalse(colab_service._pid_alive(4242))
 
 
 class CliStopOrderingTests(unittest.TestCase):
@@ -534,21 +537,22 @@ class CliStopOrderingTests(unittest.TestCase):
             time.sleep(0.05)
             note('keepalive-stopped ' + session)
 
-        def fake_colab(*args, **kw):
-            note('colab ' + ' '.join(args))
-            return ' stopped %s \n' % args[2]
+        def fake_release(endpoints):
+            note('release ' + ' '.join(endpoints))
+            return []
 
         out = io.StringIO()
-        with mock.patch.object(colab_cli, 'sessions', side_effect=fake_sessions), \
-             mock.patch.object(colab_cli, '_schtasks_query_text', side_effect=fake_query), \
-             mock.patch.object(colab_cli, 'keepalive_state_sessions', return_value=list(state_sessions)), \
-             mock.patch.object(colab_cli, 'stop_keepalive', side_effect=fake_stop_keepalive), \
-             mock.patch.object(colab_cli, 'colab', side_effect=fake_colab), \
-             mock.patch.object(colab_cli, 'usage', return_value={'balance': 5.0, 'rate': 0.0, 'active': 0}), \
-             mock.patch.object(colab_cli, 'stop_local_mcp') as stop_mcp, \
-             mock.patch.object(colab_cli, '_refresh_magpie_plugin') as refresh_mp, \
+        with mock.patch.object(colab_service, 'sessions', side_effect=fake_sessions), \
+             mock.patch.object(colab_service, '_schtasks_query_text', side_effect=fake_query), \
+             mock.patch.object(colab_service, 'keepalive_state_sessions', return_value=list(state_sessions)), \
+             mock.patch.object(colab_service, 'stop_keepalive', side_effect=fake_stop_keepalive), \
+             mock.patch.object(colab_service, 'session_endpoints', return_value=[(n, 'gpu-' + n) for n in ('a', 'c', 'solo', 'other')]), \
+             mock.patch.object(colab_service.colab_account, 'release', side_effect=fake_release), \
+             mock.patch.object(colab_service, 'usage', return_value={'balance': 5.0, 'rate': 0.0, 'active': 0}), \
+             mock.patch.object(colab_service, 'stop_local_mcp') as stop_mcp, \
+             mock.patch.object(colab_service, '_refresh_magpie_plugin') as refresh_mp, \
              contextlib.redirect_stdout(out):
-            rc = colab_cli.cmd_stop(names)
+            rc = colab_service.cmd_stop(names)
             stop_mcp.assert_called_once_with(account_idle=True)
             refresh_mp.assert_called_once()
         return rc, log, out.getvalue()
@@ -557,26 +561,24 @@ class CliStopOrderingTests(unittest.TestCase):
         rc, log, out = self._stop(
             ['--all'], live=['a', '?'], scheduled_text='"\\ColabKeepalive-b","N/A","Ready"\n', state_sessions=['c'])
         self.assertEqual(rc, 0)
-        colab_idx = [i for i, item in enumerate(log) if item.startswith('colab ')]
+        colab_idx = [i for i, item in enumerate(log) if item.startswith('release ')]
         keepalive_idx = [i for i, item in enumerate(log) if item.startswith('keepalive-stopped')]
         self.assertEqual(len(keepalive_idx), 3)
         self.assertGreater(min(colab_idx), max(keepalive_idx))
-        self.assertEqual([log[i] for i in colab_idx], ['colab stop -s a', 'colab stop -s b', 'colab stop -s c'])
-        self.assertNotIn('colab stop -s ?', log)
-        self.assertEqual(out.splitlines(), ['stopped a', 'stopped b', 'stopped c',
-                                            'Active assignments: 0 | Burn rate: 0.00 CU/h | Balance: 5.00 CU'])
+        self.assertEqual([log[i] for i in colab_idx], ['release gpu-a gpu-c'])  # b is a task whose machine is gone
+        self.assertEqual(out.splitlines()[-1], 'Active assignments: 0 | Burn rate: 0.00 CU/h | Balance: 5.00 CU')
 
     def test_named_stop_touches_nothing_else(self):
         rc, log, out = self._stop(['solo'])
         self.assertEqual(rc, 0)
-        self.assertEqual(log, ['keepalive-stopped solo', 'colab stop -s solo'])
-        self.assertEqual(out.splitlines()[0], 'stopped solo')
+        self.assertEqual(log, ['keepalive-stopped solo', 'release gpu-solo'])
+        self.assertIn('released 1 of 1', out)
 
 
 class LaunchDetachTests(unittest.TestCase):
     def test_breakaway_flag_and_argv(self):
-        self.assertEqual(colab_cli.CREATE_BREAKAWAY_FROM_JOB, 0x01000000)
-        argv = colab_cli.keepalive_argv('qwen38-fn-nl', 45, 'breakaway')
+        self.assertEqual(colab_service.CREATE_BREAKAWAY_FROM_JOB, 0x01000000)
+        argv = colab_service.keepalive_argv('qwen38-fn-nl', 45, 'breakaway')
         if os.name == 'nt':
             self.assertTrue(argv[0].lower().endswith('pythonw.exe'))
         else:
@@ -590,35 +592,36 @@ class LaunchDetachTests(unittest.TestCase):
             py3 = uv_tools / 'google-colab-cli/bin/python3'
             py3.parent.mkdir(parents=True)
             py3.write_text('')
-            with mock.patch.object(colab_cli.os, 'name', 'posix'), \
+            with mock.patch.object(colab_service.os, 'name', 'posix'), \
+                 mock.patch.object(colab_service.sys, 'executable', td + '/python'), \
                  mock.patch.dict(os.environ, {'UV_TOOL_DIR': str(uv_tools)}):
-                self.assertEqual(colab_cli._cli_pythons(), (py3, py3))
+                self.assertEqual(colab_service._cli_pythons(), (py3, py3))
             cli_dir = Path(td) / 'cli'
             cli_dir.mkdir()
             spawned = []
-            with mock.patch.object(colab_cli.os, 'name', 'posix'), \
-                 mock.patch.object(colab_cli, 'CLI_DIR', cli_dir), \
-                 mock.patch.object(colab_cli, 'CLI_PYTHONW', py3), \
-                 mock.patch.object(colab_cli, 'start_local_mcp'), \
-                 mock.patch.object(colab_cli, 'stop_local_mcp'), \
-                 mock.patch.object(colab_cli.subprocess, 'Popen', side_effect=lambda *a, **kw: spawned.append((a, kw))), \
-                 mock.patch.object(colab_cli, '_wait_keepalive', return_value={'pid': 5555}), \
+            with mock.patch.object(colab_service.os, 'name', 'posix'), \
+                 mock.patch.object(colab_service, 'CLI_DIR', cli_dir), \
+                 mock.patch.object(colab_service, 'CLI_PYTHONW', py3), \
+                 mock.patch.object(colab_service, 'start_local_mcp'), \
+                 mock.patch.object(colab_service, 'stop_local_mcp'), \
+                 mock.patch.object(colab_service.subprocess, 'Popen', side_effect=lambda *a, **kw: spawned.append((a, kw))), \
+                 mock.patch.object(colab_service, '_wait_keepalive', return_value={'pid': 5555}), \
                  contextlib.redirect_stdout(io.StringIO()):
-                colab_cli.start_keepalive('sess', 30)
+                colab_service.start_keepalive('sess', 30)
             self.assertEqual(len(spawned), 1)
             self.assertTrue(spawned[0][1].get('start_new_session'))
             self.assertEqual(spawned[0][0][0][-1], 'setsid')
             (cli_dir / 'keepalive-sess.json').write_text(json.dumps({'pid': 5555}), encoding='utf-8')
             killed = []
             alive = [True, False]
-            with mock.patch.object(colab_cli.os, 'name', 'posix'), \
-                 mock.patch.object(colab_cli, 'CLI_DIR', cli_dir), \
-                 mock.patch.object(colab_cli, 'stop_local_mcp'), \
-                 mock.patch.object(colab_cli, '_pid_alive', side_effect=lambda _: alive.pop(0) if alive else False), \
-                 mock.patch.object(colab_cli.os, 'kill', side_effect=lambda pid, sig: killed.append((pid, sig))), \
-                 mock.patch.object(colab_cli.subprocess, 'run', side_effect=AssertionError('taskkill/schtasks must not run')):
-                colab_cli.stop_keepalive('sess')
-            self.assertEqual(killed, [(5555, colab_cli.signal.SIGTERM)])
+            with mock.patch.object(colab_service.os, 'name', 'posix'), \
+                 mock.patch.object(colab_service, 'CLI_DIR', cli_dir), \
+                 mock.patch.object(colab_service, 'stop_local_mcp'), \
+                 mock.patch.object(colab_service, '_pid_alive', side_effect=lambda _: alive.pop(0) if alive else False), \
+                 mock.patch.object(colab_service.os, 'kill', side_effect=lambda pid, sig: killed.append((pid, sig))), \
+                 mock.patch.object(colab_service.subprocess, 'run', side_effect=AssertionError('taskkill/schtasks must not run')):
+                colab_service.stop_keepalive('sess')
+            self.assertEqual(killed, [(5555, colab_service.signal.SIGTERM)])
             self.assertFalse((cli_dir / 'keepalive-sess.json').exists())
 
     def test_macos_tailscale_bundle_discovery(self):
@@ -626,35 +629,35 @@ class LaunchDetachTests(unittest.TestCase):
             app_bin = Path(td) / 'Applications/Tailscale.app/Contents/MacOS/Tailscale'
             app_bin.parent.mkdir(parents=True)
             app_bin.write_text('')
-            with mock.patch.object(colab_cli.sys, 'platform', 'darwin'), \
-                 mock.patch.object(colab_cli.shutil, 'which', return_value=None), \
-                 mock.patch.object(colab_cli.Path, 'home', return_value=Path(td)):
-                found = colab_cli._tailscale_exe()
+            with mock.patch.object(colab_service.sys, 'platform', 'darwin'), \
+                 mock.patch.object(colab_service.shutil, 'which', return_value=None), \
+                 mock.patch.object(colab_service.Path, 'home', return_value=Path(td)):
+                found = colab_service._tailscale_exe()
                 # /Applications is probed first, so a Tailscale installed on this Mac may be the match
                 self.assertEqual(Path(found or '').parts[-4:], ('Tailscale.app', 'Contents', 'MacOS', 'Tailscale'))
 
     def test_schtasks_command_fits_tr_limit(self):
-        tr = subprocess.list2cmdline(colab_cli.keepalive_argv('ka-cpu-test', 45, 'schtasks'))
+        tr = subprocess.list2cmdline(colab_service.keepalive_argv('ka-cpu-test', 45, 'schtasks'))
         self.assertLess(len(tr), 261)
         self.assertIn('colab_keepalive.py', tr)
         self.assertIn('schtasks', tr.split())
 
     def test_launch_exec_sets_detached_and_parses(self):
-        code = colab_cli.launch_exec_code('print("cell")\n')
+        code = colab_service.launch_exec_code('print("cell")\n')
         ast.parse(code)
         self.assertIn('LAUNCH_DETACHED', code)
         self.assertIn('print("cell")', code)
         self.assertNotIn('python -u', code)
 
     def test_notebook_first_cell_is_the_setup_cell(self):
-        cell = colab_cli.notebook_first_cell('qwen38-huihui-v2')
+        cell = colab_service.notebook_first_cell('qwen38-huihui-v2')
         self.assertIn('start_new_session=True', cell)
         self.assertIn('DEBUG_VERIFY = False', cell)
         self.assertNotIn('display(HTML', cell)
         self.assertNotIn('qwenOpenWebui', cell)
 
     def test_detached_spawn_skips_health_wait(self):
-        cell = colab_cli.notebook_first_cell('qwen38-huihui-v2')
+        cell = colab_service.notebook_first_cell('qwen38-huihui-v2')
         tree = ast.parse(cell)
         spawn = None
         for node in ast.walk(tree):
@@ -677,7 +680,7 @@ class LaunchDetachTests(unittest.TestCase):
         self.assertIn('threading.Thread(target=_bg_finish, daemon=False).start()', cell)
 
     def test_launch_health_url_is_raw_tcp_service(self):
-        src = inspect.getsource(colab_cli._cmd_launch)
+        src = inspect.getsource(colab_service._cmd_launch)
         self.assertIn("'http://%s:443/health'", src)
         self.assertNotIn('https://%s/health', src)
 
@@ -687,71 +690,56 @@ class LaunchDetachTests(unittest.TestCase):
             '"\\ColabKeepalive-qwen38-fn-nl","2026/11/6 23:59:00","Ready"\n'
             '"\\Microsoft\\Windows\\Foo","N/A","Ready"\n'
         )
-        self.assertEqual(colab_cli.keepalive_sessions_in_schtasks_query(text), ['qwen38-fn-nl'])
+        self.assertEqual(colab_service.keepalive_sessions_in_schtasks_query(text), ['qwen38-fn-nl'])
         self.assertEqual(
-            colab_cli.stop_targets([], ['qwen38-fn-nl'], ['qwen38-fn-nl', 'ka-cpu-test'], ['ghost']),
+            colab_service.stop_targets([], ['qwen38-fn-nl'], ['qwen38-fn-nl', 'ka-cpu-test'], ['ghost']),
             ['qwen38-fn-nl', 'ka-cpu-test', 'ghost'])
         self.assertEqual(
-            colab_cli.stop_targets(['qwen38-fn-nl'], [], ['other'], ['ghost']),
+            colab_service.stop_targets(['qwen38-fn-nl'], [], ['other'], ['ghost']),
             ['qwen38-fn-nl'])
-        self.assertEqual(ka.schtasks_task_name('qwen38-fn-nl'), colab_cli.keepalive_task_name('qwen38-fn-nl'))
+        self.assertEqual(ka.schtasks_task_name('qwen38-fn-nl'), colab_service.keepalive_task_name('qwen38-fn-nl'))
 
     def test_cmd_launch_rejects_sanitized_placeholders_before_allocating(self):
         ensured = []
-        with mock.patch.object(colab_cli, '_config', return_value={'tailnet_fqdn': 'qwen.ts.net', 'api_key': 'k'}), \
-             mock.patch.object(colab_cli, 'notebook_first_cell', return_value='KEY = "<YOUR_LLAMA_API_KEY>"\n'), \
-             mock.patch.object(colab_cli, '_ensure_session', side_effect=lambda *a: ensured.append(a)):
+        with mock.patch.object(colab_service, '_config', return_value={'tailnet_fqdn': 'qwen.ts.net', 'api_key': 'k'}), \
+             mock.patch.object(colab_service, 'notebook_first_cell', return_value='KEY = "<YOUR_LLAMA_API_KEY>"\n'), \
+             mock.patch.object(colab_service, '_ensure_session', side_effect=lambda *a: ensured.append(a)):
             with self.assertRaises(SystemExit) as ctx:
-                colab_cli.cmd_launch('qwen38-huihui-v2', 'G4', 45)
+                colab_service.cmd_launch('qwen38-huihui-v2', 'G4', 45)
             self.assertIn('placeholders', str(ctx.exception))
         self.assertEqual(ensured, [])
 
     def test_cmd_start_releases_vm_when_keepalive_fails(self):
         stopped = []
-        with mock.patch.object(colab_cli, '_config', return_value={'tailnet_fqdn': 'qwen.ts.net', 'api_key': 'k'}), \
-             mock.patch.object(colab_cli, 'headless_setup', return_value='print(1)\n'), \
-             mock.patch.object(colab_cli, 'preflight'), \
-             mock.patch.object(colab_cli, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 0}), \
-             mock.patch.object(colab_cli, 'sessions', return_value=[]), \
-             mock.patch.object(colab_cli, 'colab', return_value='created'), \
-             mock.patch.object(colab_cli, '_keepalive_running', return_value=False), \
-             mock.patch.object(colab_cli, 'start_keepalive', side_effect=SystemExit('daemon failed')), \
-             mock.patch.object(colab_cli, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+        with mock.patch.object(colab_service, '_config', return_value={'tailnet_fqdn': 'qwen.ts.net', 'api_key': 'k'}), \
+             mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
+             mock.patch.object(colab_service, 'preflight'), \
+             mock.patch.object(colab_service, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 0}), \
+             mock.patch.object(colab_service, '_ensure_session', return_value=('qwen38-huihui-v2', 'gpu-1', True)), \
+             mock.patch.object(colab_service, '_keepalive_running', return_value=False), \
+             mock.patch.object(colab_service, 'start_keepalive', side_effect=SystemExit('daemon failed')), \
+             mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
-                colab_cli.cmd_start('qwen38-huihui-v2', 'G4', 45, False, False)
+                colab_service.cmd_start('qwen38-huihui-v2', 'G4', 45, False, False)
         self.assertEqual(stopped, [['qwen38-huihui-v2']])  # the runtime this start created is released
 
     def test_cmd_start_leaves_a_reused_session_running_when_keepalive_fails(self):
         stopped = []
-        with mock.patch.object(colab_cli, '_config', return_value={'tailnet_fqdn': 'qwen.ts.net', 'api_key': 'k'}), \
-             mock.patch.object(colab_cli, 'headless_setup', return_value='print(1)\n'), \
-             mock.patch.object(colab_cli, 'preflight'), \
-             mock.patch.object(colab_cli, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 1}), \
-             mock.patch.object(colab_cli, 'sessions', return_value=['qwen38-huihui-v2']), \
-             mock.patch.object(colab_cli, '_keepalive_running', return_value=True), \
-             mock.patch.object(colab_cli, 'start_keepalive', side_effect=SystemExit('daemon failed')), \
-             mock.patch.object(colab_cli, 'stop_keepalive', side_effect=AssertionError('daemon was not started here')), \
-             mock.patch.object(colab_cli, 'cmd_stop', side_effect=lambda names: stopped.append(names)), \
+        with mock.patch.object(colab_service, '_config', return_value={'tailnet_fqdn': 'qwen.ts.net', 'api_key': 'k'}), \
+             mock.patch.object(colab_service, 'headless_setup', return_value='print(1)\n'), \
+             mock.patch.object(colab_service, 'preflight'), \
+             mock.patch.object(colab_service, 'usage', return_value={'balance': 100.0, 'rate': 0.0, 'active': 1}), \
+             mock.patch.object(colab_service, '_ensure_session', return_value=('qwen38-huihui-v2', 'gpu-1', False)), \
+             mock.patch.object(colab_service, '_serves', return_value=False), \
+             mock.patch.object(colab_service, '_keepalive_running', return_value=True), \
+             mock.patch.object(colab_service, 'start_keepalive', side_effect=SystemExit('daemon failed')), \
+             mock.patch.object(colab_service, 'stop_keepalive', side_effect=AssertionError('daemon was not started here')), \
+             mock.patch.object(colab_service, '_release_session', side_effect=lambda s: stopped.append([s])), \
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
-                colab_cli.cmd_start('qwen38-huihui-v2', 'G4', 45, False, False)
+                colab_service.cmd_start('qwen38-huihui-v2', 'G4', 45, False, False)
         self.assertEqual(stopped, [])
-
-    def test_reuse_active_easycolab_session_as_slug(self):
-        import json, tempfile
-        from pathlib import Path
-        with tempfile.TemporaryDirectory() as tmp:
-            cli_dir = Path(tmp)
-            (cli_dir / 'sessions.json').write_text(json.dumps([
-                {'name': 'easycolab', 'accelerator': 'G4', 'endpoint': 'gpu-g4-s-123', 'url': 'https://example', 'token': 'tok'}
-            ]), encoding='utf-8')
-            with mock.patch.object(colab_cli, 'CLI_DIR', cli_dir):
-                ok = colab_cli._reuse_active_session_as('qwen38-huihui-v2', 'G4', ['easycolab'])
-            self.assertTrue(ok)
-            saved = json.loads((cli_dir / 'sessions.json').read_text(encoding='utf-8'))
-            self.assertEqual([s['name'] for s in saved], ['easycolab', 'qwen38-huihui-v2'])
-            self.assertEqual(saved[1]['endpoint'], 'gpu-g4-s-123')
 
 
 if __name__ == '__main__':

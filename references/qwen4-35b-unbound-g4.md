@@ -4,7 +4,7 @@ nokeep labs 在 Qwen4-35B-A3B 上的无审查微调 v1.4，8-bit GGUF。架构�
 
 | 项目 | 值 |
 |---|---|
-| slug / 生成脚本 | `qwen4-35b-unbound` / [`scripts/make_qwen4_35b_unbound_notebook.py`](../scripts/make_qwen4_35b_unbound_notebook.py) |
+| slug / 生成 Notebook | `qwen4-35b-unbound` / `python -X utf8 scripts/colab_kernel.py qwen4-35b-unbound` |
 | 笔记本 | [`notebooks/qwen4-35b-unbound-g4-colab.ipynb`](../notebooks/qwen4-35b-unbound-g4-colab.ipynb) |
 | Drive ID | `qwen4_35b_unbound_drive_id` / `QWEN4_35B_UNBOUND_DRIVE_ID` |
 | CLI 启动 | `python -X utf8 scripts/colab_cli.py start qwen4-35b-unbound` |

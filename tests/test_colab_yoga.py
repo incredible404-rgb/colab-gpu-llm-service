@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import colab_cli
+import colab_service
 import colab_kernel as ck
 import secrets_config
 
@@ -26,9 +26,9 @@ CFG = {
 class CliYogaTests(unittest.TestCase):
     def test_missing_install_reports_where_to_install(self):
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.object(colab_cli, 'YOGA_EXE', Path(td) / 'Colab-yoga.exe'):
+            with mock.patch.object(colab_service, 'YOGA_EXE', Path(td) / 'Colab-yoga.exe'):
                 with self.assertRaises(SystemExit) as cm:
-                    colab_cli.cmd_yoga(['gui'])
+                    colab_service.cmd_yoga(['gui'])
         msg = str(cm.exception)
         self.assertIn('Colab-yoga not found', msg)
         self.assertIn('github.com/incredible404-rgb/Colab-yoga', msg)
@@ -37,39 +37,39 @@ class CliYogaTests(unittest.TestCase):
 
     def test_yoga_and_legacy_easycolab_route_to_same_handler(self):
         for name in ('yoga', 'colab-yoga', 'easycolab'):
-            with mock.patch.object(colab_cli, 'cmd_yoga', return_value=0) as m:
-                self.assertEqual(colab_cli.main([name, 'status']), 0)
+            with mock.patch.object(colab_service, 'cmd_yoga', return_value=0) as m:
+                self.assertEqual(colab_service.main([name, 'status']), 0)
             m.assert_called_once_with(['status'])
 
     def test_no_legacy_install_fallback(self):
         # Only Colab-yoga is probed; the old EasyColab layout must not be consulted any more.
-        self.assertFalse(hasattr(colab_cli, 'EASYCOLAB_DIR'))
+        self.assertFalse(hasattr(colab_service, 'EASYCOLAB_DIR'))
         expected = 'Colab-yoga.app' if sys.platform == 'darwin' else ('Colab-yoga.exe' if os.name == 'nt' else 'Colab-yoga')
-        self.assertEqual(colab_cli.YOGA_EXE.name, expected)
+        self.assertEqual(colab_service.YOGA_EXE.name, expected)
 
     def test_macos_gui_launches_app_bundle_via_open(self):
         with tempfile.TemporaryDirectory() as td:
             app = Path(td) / 'Colab-yoga.app'
             app.mkdir()
             launched = []
-            with mock.patch.object(colab_cli.sys, 'platform', 'darwin'), \
-                    mock.patch.object(colab_cli, 'YOGA_DIR', Path(td)), \
-                    mock.patch.object(colab_cli, 'YOGA_EXE', app), \
-                    mock.patch.object(colab_cli.subprocess, 'Popen', side_effect=lambda argv, **kw: launched.append((argv, kw))), \
+            with mock.patch.object(colab_service.sys, 'platform', 'darwin'), \
+                    mock.patch.object(colab_service, 'YOGA_DIR', Path(td)), \
+                    mock.patch.object(colab_service, 'YOGA_EXE', app), \
+                    mock.patch.object(colab_service.subprocess, 'Popen', side_effect=lambda argv, **kw: launched.append((argv, kw))), \
                     contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(colab_cli.cmd_yoga(['gui']), 0)
+                self.assertEqual(colab_service.cmd_yoga(['gui']), 0)
             self.assertEqual(launched, [(['open', '-a', str(app)], {'cwd': str(Path(td))})])
 
     def test_wake_keeps_alive_the_yoga_session(self):
         with tempfile.TemporaryDirectory() as td:
             exe = Path(td) / 'Colab-yoga.exe'
             exe.write_text('')
-            with mock.patch.object(colab_cli, 'YOGA_EXE', exe), \
-                    mock.patch.object(colab_cli, 'YOGA_PY', Path(td) / 'python.exe'), \
-                    mock.patch.object(colab_cli, 'run_streamed', return_value=(0, 'boot\nWAKE_URL: http://x\n')), \
-                    mock.patch.object(colab_cli, 'sessions', return_value=['other', 'easycolab']), \
-                    mock.patch.object(colab_cli, 'start_keepalive') as ka:
-                self.assertEqual(colab_cli.cmd_yoga(['wake', '--gpu', 'G4', '--idle-min', '30']), 0)
+            with mock.patch.object(colab_service, 'YOGA_EXE', exe), \
+                    mock.patch.object(colab_service, 'YOGA_PY', Path(td) / 'python.exe'), \
+                    mock.patch.object(colab_service, 'run_streamed', return_value=(0, 'boot\nWAKE_URL: http://x\n')), \
+                    mock.patch.object(colab_service, 'sessions', return_value=['other', 'easycolab']), \
+                    mock.patch.object(colab_service, 'start_keepalive') as ka:
+                self.assertEqual(colab_service.cmd_yoga(['wake', '--gpu', 'G4', '--idle-min', '30']), 0)
         ka.assert_called_once_with('easycolab', 30)
 
 
@@ -284,7 +284,7 @@ class ResolveYogaDirTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != 'COLAB_YOGA_DIR'}
         env.update(LOCALAPPDATA=str(local), **extra)
         with mock.patch.dict(os.environ, env, clear=True):
-            return colab_cli.resolve_yoga_dir()
+            return colab_service.resolve_yoga_dir()
 
     def test_order_env_then_install_json_then_programs(self):
         with tempfile.TemporaryDirectory() as td:
