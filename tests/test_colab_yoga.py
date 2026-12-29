@@ -168,7 +168,7 @@ class RunnersExportTests(unittest.TestCase):
             yoga_ro = root / 'yoga_ro'
             yoga_all = root / 'yoga_all'
             sources = {k: 'env' for k in ck.REQUIRED}
-            with mock.patch.object(sys, 'argv', ['colab_kernel.py', '--runners-only', '--no-sync-magpie',
+            with mock.patch.object(sys, 'argv', ['colab_kernel.py', '--runners-only',
                                                 '--output-dir', str(nb_dir)]), \
                     mock.patch.dict(os.environ, {'COLAB_YOGA_DIR': str(yoga_ro)}), \
                     mock.patch.object(ck, 'load_config', return_value=(dict(CFG), False, nb_dir, sources)), \
