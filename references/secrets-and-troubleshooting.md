@@ -19,7 +19,7 @@
 | `*_drive_id`（每个现役模型一项） | 见 `scripts/secrets_config.py` | 可选。该模型 notebook 在你 Google Drive 里的文件 ID，仅 `--sync-colab`（网页后备轨道）需要；`colab_kernel.py` 生成时会从本机 Drive 客户端数据库自动解析并回填 |
 | `webui_system_prompt` | `WEBUI_SYSTEM_PROMPT` | 可选。写进 WebUI 配置的默认系统提示；默认为空（不设系统提示）。多行文本在 JSON 里写成带 `\n` 的字符串，或写成 `file:<路径>` 从该文件读取（支持 `~`） |
 | `notebooks_dir` | `COLAB_NOTEBOOKS_DIR` | 可选。生成私有 notebook 后额外镜像到的 Drive “Colab Notebooks”文件夹；默认不镜像（见下方安全说明） |
-| `magpie_provider` | `MAGPIE_PROVIDER` | 可选。`--sync-magpie` 要同步的 Magpie provider 的 id（指向本服务 `/v1` 的那个）；未设时 `--sync-magpie` 跳过并提示 |
+| `magpie_provider` | `MAGPIE_PROVIDER` | 可选（旧配置兼容保留）。推荐安装 [Colab-yoga](https://github.com/incredible404-rgb/Colab-yoga) 自带的原生动态插件 `plugins/magpie-colab-yoga`，由 Magpie 按当前已加载模型实时暴露，不再改写 `providers.json` |
 | `browsermcp_bridge` | `COLAB_BROWSERMCP_BRIDGE` | 可选。BrowserMCP 桥脚本（`.mjs`）路径，配置后仅使用此桥，回执异常先核对账户和 Drive；不设则直接用 Playwriter / playwright-cli |
 
 示例文件里的 `<YOUR_...>` 都是占位符，不是可用值（直接复制不改，等于没填）；可选的后几项（`service_name` 及之后）不在示例文件里，需要时手动加键，可选项写成 `""` 等同于没填。其余可调环境变量：

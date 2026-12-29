@@ -12,9 +12,9 @@ kernel; their last generated notebooks stay in notebooks/.
   per-model-card sampling, post-load release of GPU-only tmpfs copies into a larger prompt cache,
   in-runtime hot switch between the registered quants, 7-cell layout, and 45-min idle guard.
 - Auto-distribution: generates notebooks/private/<name>.ipynb (git-ignored; --sanitized writes the committed notebooks/<name>.ipynb), auto-resolves new Google Drive cloud_id from DriveFS SQLite DB
-  into .secrets.json, AST-validates all code cells, and syncs to Colab Web (--sync-colab). Magpie is kept in step
-  with the currently loaded model only (by Colab-yoga or colab_cli.py, or on explicit --sync-magpie, which probes the
-  live service and clears unloaded models). A private build carries real keys, so it is mirrored to a Drive folder only on request:
+  into .secrets.json, AST-validates all code cells, and syncs to Colab Web (--sync-colab). Runners carry declarative
+  metadata for the native dynamic `magpie-colab-yoga` plugin; this script never writes Magpie's providers.json.
+  A private build carries real keys, so it is mirrored to a Drive folder only on request:
   `notebooks_dir` in .secrets.json, COLAB_NOTEBOOKS_DIR, or --mirror-drive (probe for a local My Drive).
 - Colab-yoga: unless --sanitized, also exports the headless cell-1 runners to %LOCALAPPDATA%/Colab-yoga/colab_kernel_runners.json
   (created on demand; COLAB_YOGA_DIR overrides that dir) and refreshes an older copy in %LOCALAPPDATA%/Programs/Colab-yoga
@@ -22,7 +22,7 @@ kernel; their last generated notebooks stay in notebooks/.
   portable Colab-yoga unzipped anywhere finds both with no setup. Re-run after editing .secrets.json.
 
 Usage:
-  python -X utf8 scripts/colab_kernel.py --all [--sync-colab] [--sync-magpie] [--mirror-drive]
+  python -X utf8 scripts/colab_kernel.py --all [--sync-colab] [--mirror-drive]
   python -X utf8 scripts/colab_kernel.py --runners-only
   python -X utf8 scripts/colab_kernel.py <slug> [--sanitized] [--output-dir DIR] [--sync-colab]
 """

@@ -27,6 +27,18 @@ class DocSyncTests(unittest.TestCase):
         for path in [*REPO.glob("*.md"), *(REPO / "references").glob("*.md")]:
             self.assertNotIn("google-colab-cli==", path.read_text(encoding="utf-8"), path.name)
 
+    def test_no_active_doc_or_script_uses_retired_kernel_flags_or_wrappers(self) -> None:
+        """--sync-magpie/--no-sync-magpie and make_*_notebook.py wrappers are retired."""
+        retired_flags = ("--no-sync-magpie", "--sync-magpie")
+        wrapper_re = re.compile(r"make_(?:\*|<[^>]+>|[a-z0-9_]+)_notebook\.py")
+        targets = [REPO / "SKILL.md", *(REPO / "references").glob("*.md"), *(REPO / "scripts").glob("*.py")]
+        for path in targets:
+            text = path.read_text(encoding="utf-8")
+            rel = path.relative_to(REPO).as_posix()
+            for flag in retired_flags:
+                self.assertNotIn(flag, text, f"{rel} still mentions retired flag {flag}")
+            self.assertIsNone(wrapper_re.search(text), f"{rel} still references retired make_*_notebook.py wrapper")
+
     def test_skill_model_registry_matches_code(self) -> None:
         skill = (REPO / "SKILL.md").read_text(encoding="utf-8")
         self.assertRegex(skill, r"(?m)^## 0\.", "SKILL.md must keep section 0 heading referenced by colab_cli.py")

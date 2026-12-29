@@ -112,8 +112,8 @@ def measure_kernel(run_locked) -> list[dict]:
         td, env = Path(raw_td), make_sandbox_env(Path(raw_td))
         py = [sys.executable, "-X", "utf8", str(SCRIPTS / "colab_kernel.py")]
         for name, args, n in (
-            ("1.kernel.cli_all_total_ms", ["--all", "--no-sync-magpie", "--output-dir", str(td / "nb")], 5),
-            ("1.kernel.cli_runners_only_total_ms", ["--runners-only", "--no-sync-magpie"], 5),
+            ("1.kernel.cli_all_total_ms", ["--all", "--output-dir", str(td / "nb")], 5),
+            ("1.kernel.cli_runners_only_total_ms", ["--runners-only"], 5),
             ("1.kernel.cli_single_sanitized_nb_ms", ["gemma4-31b", "--sanitized", "--output-dir", str(td / "san")], 5),
         ):
             if r := run_locked(name, lambda a=args, k=name, m=n: timed(k, lambda: _cli_ms(py + a, env), n=m, warmup=1)):

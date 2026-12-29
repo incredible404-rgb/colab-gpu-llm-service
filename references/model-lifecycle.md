@@ -20,13 +20,13 @@ python -X utf8 scripts/add_model.py remove <slug>                 # 移除（自
    - **显存红线（G4 物理显存 `95.6 GiB` / `97,887 MiB`）**：含 PLE 表时总权重减去 PLE 分片（CPU mmap 常驻 `/dev/shm`，设 `ple_shard_name` 且 `priority: 1`）得纯 GPU 主干；纯 GPU 主干 + `mmproj` + `MTP` + 262k KV 须 `≤ 92 GiB`。超大 MoE 用 `extra_server_flags: ['--n-cpu-moe', '<层数>']` 将前 N 层路由专家分流到 176 GiB 主机内存，进显存部分控在 `80–85 GiB`。
    - **MTP 草稿头红线**：主 GGUF 内置 MTP 登记 `mtp_builtin: True` 与 `mtp_n_max`（`--spec-type draft-mtp`）。外置草稿由 `--model-draft` 独立加载，必须带齐 `token_embd.weight` 与 `output_norm.weight`（看 `--probe-hf` 的 `n_tensors`）。
    - **模板族（`template_family`）与转义红线**：`'qwen38_fn'`（剥离 Unsloth `high -> xhigh` 再打四档中文思考补丁）、`'qwen4'`（映射 `medium` 到原生 `high`）、`'gemma4'`（`enable_thinking` 默认改 true）、`'glm5_next'` / `'qwen35'` / `'nemotron'`。在 `colab_kernel.py` 的 `oneclick_code = f"""..."""` 中新增模板匹配字符串时，Jinja 里的 `\n` 必须写成 **4 个反斜杠 `\\\\n`**。
-2. **登记进 `MODELS`**：新增 `<slug>`（`base` 填最初基模 HF 仓库名供 Colab-yoga 归类），按需新增薄入口 `scripts/make_<name>_notebook.py` 与 `references/<name>.md`。`drive_key` 由 `generate_one` 自动注册并写入 `.secrets.json`，无需手改 `secrets_config.py`。
+2. **登记进 `MODELS`**：新增 `<slug>`（`base` 填最初基模 HF 仓库名供 Colab-yoga 归类），按需新增 `references/<name>.md`；单模型生成直接运行 `python -X utf8 scripts/colab_kernel.py <slug>`。`drive_key` 由 `generate_one` 自动注册并写入 `.secrets.json`，无需手改 `secrets_config.py`。
 3. **跑本地单测**：`python -X utf8 -m unittest -v`（覆盖全部 `MODELS`/`ARCHIVED_MODELS` AST 语法、生产零探针、启动指纹、模板补丁与文档同步校验）。
 4. **一键生成并分发**：`python -X utf8 scripts/colab_kernel.py --all`（只导 Colab-yoga runners 用 `--runners-only`；runners 内自带 `engine`/`context`/`max_output`/`vision`/`reasoning` 元数据供 Magpie 原生插件 `magpie-colab-yoga` 在模型加载时动态读取，绝不改写 `providers.json`）。Colab 会话在跑时不要重跑生成；跑完 `git status` 确认无私有构建进暂存。
 
 ## 3. 归档与恢复
 
-- **归档**：把条目从 `MODELS` 移到 `ARCHIVED_MODELS`，移走对应 `make_*_notebook.py`，重跑 `colab_kernel.py --all`。
+- **归档**：把条目从 `MODELS` 移到 `ARCHIVED_MODELS`，重跑 `python -X utf8 scripts/colab_kernel.py --all`。
 - **临时运行归档模型**：直接 `python -X utf8 scripts/colab_cli.py start <archived-slug>`。
 - **恢复为现役**：移回 `MODELS`，重跑 `colab_kernel.py --all`。
 

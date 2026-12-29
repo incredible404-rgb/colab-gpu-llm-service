@@ -52,7 +52,7 @@ colab-llm logs -n 80                          # 模型服务的日志，排障�
 ```bash
 python -X utf8 scripts/colab_kernel.py --list                              # 现役与归档模型
 python -X utf8 scripts/colab_kernel.py --probe-hf <repo> [rev]             # 进仓库前的 HF 预检
-python -X utf8 scripts/colab_kernel.py --runners-only [--no-sync-magpie]   # 只刷新 Colab-yoga runners
+python -X utf8 scripts/colab_kernel.py --runners-only                      # 只刷新 Colab-yoga runners
 python -X utf8 scripts/colab_kernel.py --all [--sanitized]                 # 生成全部 notebook；会话在跑时别重跑
 python -X utf8 -m unittest                                                 # 全套离线测试，在仓库根目录
 ```

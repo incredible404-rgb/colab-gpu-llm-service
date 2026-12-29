@@ -1,6 +1,6 @@
 """Push generated notebook cells into a Colab tab using the configured isolated bridge, or Playwriter / playwright-cli when unconfigured.
 
-Shared by make_*_notebook.py --sync-colab. The Colab tab is chosen by Drive file id: a tab on any other
+Shared by colab_kernel.py --sync-colab. The Colab tab is chosen by Drive file id: a tab on any other
 notebook is never touched. Cells are matched by type, surplus cells are deleted, texts are set and read back,
 the runtime type (GPU model / machine shape) is set in the notebook metadata, and the notebook is saved with
 saveNotebook(). Without --run-cell1 the tab is then reloaded from Drive and every cell is hashed again, so
